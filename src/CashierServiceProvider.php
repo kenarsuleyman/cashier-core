@@ -4,9 +4,14 @@ namespace CashierCore;
 
 use CashierCore\Console\BillCommand;
 use CashierCore\Console\ReconcileCommand;
+use CashierCore\Contracts\InvoiceIssuer;
+use CashierCore\Contracts\InvoiceRenderer;
 use CashierCore\Contracts\PriceRepository;
+use CashierCore\Events\InvoicePaid;
 use CashierCore\Gateway\GatewayManager;
+use CashierCore\Invoices\DompdfInvoiceRenderer;
 use CashierCore\Prices\ConfigPriceRepository;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 
@@ -19,11 +24,19 @@ class CashierServiceProvider extends ServiceProvider
 
         $this->app->singleton(GatewayManager::class, fn ($app) => new GatewayManager($app));
         $this->app->singleton(PriceRepository::class, ConfigPriceRepository::class);
+        $this->app->bind(InvoiceRenderer::class, fn ($app) => $app->make(config('cashier.invoices.renderer') ?? DompdfInvoiceRenderer::class));
     }
 
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'cashier');
+
+        // Legal invoicing hook (e-Arşiv / e-Fatura), when the application binds one.
+        Event::listen(InvoicePaid::class, function (InvoicePaid $event) {
+            if ($this->app->bound(InvoiceIssuer::class) && $event->invoice->total > 0) {
+                $this->app->make(InvoiceIssuer::class)->issue($event->invoice);
+            }
+        });
 
         if (Cashier::$registersRoutes) {
             Route::group([

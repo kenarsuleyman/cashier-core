@@ -3,6 +3,7 @@
 namespace CashierCore\Models;
 
 use Carbon\CarbonInterface;
+use CashierCore\Billing\Coupons;
 use CashierCore\Billing\InvoiceBuilder;
 use CashierCore\Billing\PaymentProcessor;
 use CashierCore\Billing\PeriodCalculator;
@@ -721,6 +722,23 @@ class Subscription extends Model
         }
 
         return $this;
+    }
+
+    // ----------------------------------------------------------------- coupons
+
+    /**
+     * Apply a coupon to this subscription's future invoices.
+     *
+     * @throws \CashierCore\Exceptions\InvalidCoupon
+     */
+    public function applyCoupon(string $code): Discount
+    {
+        return Coupons::redeem($this->billable, $code, $this->id);
+    }
+
+    public function discount(): ?Discount
+    {
+        return Discount::query()->where('subscription_id', $this->id)->active()->latest('id')->first();
     }
 
     // ---------------------------------------------------------------- payments

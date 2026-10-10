@@ -3,6 +3,7 @@
 namespace CashierCore;
 
 use Carbon\CarbonInterface;
+use CashierCore\Billing\Coupons;
 use CashierCore\Billing\InvoiceBuilder;
 use CashierCore\Billing\PaymentProcessor;
 use CashierCore\Billing\PeriodCalculator;
@@ -47,6 +48,8 @@ class SubscriptionBuilder
     protected array $metadata = [];
 
     protected ?string $gateway = null;
+
+    protected ?string $coupon = null;
 
     /**
      * @param  string|array<int|string, string|int>  $prices
@@ -108,6 +111,16 @@ class SubscriptionBuilder
     public function withMetadata(array $metadata): static
     {
         $this->metadata = $metadata;
+
+        return $this;
+    }
+
+    /**
+     * Apply a coupon to the new subscription (validated when it is created).
+     */
+    public function withCoupon(?string $code): static
+    {
+        $this->coupon = $code;
 
         return $this;
     }
@@ -219,6 +232,10 @@ class SubscriptionBuilder
             }
 
             $subscription->load('items');
+
+            if ($this->coupon) {
+                Coupons::redeem($this->owner, $this->coupon, $subscription->id);
+            }
 
             if (method_exists($this->owner, 'onGenericTrial') && $this->owner->onGenericTrial()) {
                 $this->owner->forceFill(['trial_ends_at' => null])->save();

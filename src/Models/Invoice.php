@@ -137,6 +137,40 @@ class Invoice extends Model
     }
 
     /**
+     * The receipt as a view.
+     */
+    public function view(array $data = []): \Illuminate\Contracts\View\View
+    {
+        return \Illuminate\Support\Facades\View::make('cashier::receipt', array_merge($data, ['invoice' => $this->loadMissing('lines')]));
+    }
+
+    /**
+     * The receipt as PDF bytes.
+     */
+    public function pdf(array $data = [], array $options = []): string
+    {
+        return app(\CashierCore\Contracts\InvoiceRenderer::class)->render($this, $data, $options + ['paper' => config('cashier.invoices.paper', 'A4')]);
+    }
+
+    public function download(array $data = [], ?string $filename = null): \Symfony\Component\HttpFoundation\Response
+    {
+        $filename ??= ($this->number ?? 'invoice-'.$this->id).'.pdf';
+
+        return new \Symfony\Component\HttpFoundation\Response($this->pdf($data), 200, [
+            'Content-Description' => 'File Transfer',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            'Content-Transfer-Encoding' => 'binary',
+            'Content-Type' => 'application/pdf',
+            'X-Vapor-Base64-Encode' => 'True',
+        ]);
+    }
+
+    public function downloadAs(string $filename, array $data = []): \Symfony\Component\HttpFoundation\Response
+    {
+        return $this->download($data, $filename);
+    }
+
+    /**
      * Void an open invoice: it will no longer be collected.
      */
     public function void(): static

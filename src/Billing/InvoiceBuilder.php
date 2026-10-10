@@ -99,8 +99,9 @@ class InvoiceBuilder
             $invoice->load('lines');
 
             $subtotal = (int) $invoice->lines->sum('amount');
+            $discount = Coupons::apply($invoice);
             $tax = (int) $invoice->lines->sum(fn (InvoiceLine $line) => $this->includedTax($line));
-            $total = $subtotal;
+            $total = $subtotal - $discount;
 
             $balance = Balance::current($invoice->billable, $invoice->currency, lock: true);
             $amountDue = $total;
@@ -130,6 +131,7 @@ class InvoiceBuilder
             $invoice->forceFill([
                 'number' => $invoice->number ?? $this->nextNumber(),
                 'subtotal' => $subtotal,
+                'discount_total' => $discount,
                 'tax_total' => $tax,
                 'starting_balance' => $balance,
                 'total' => $total,
@@ -243,7 +245,9 @@ class InvoiceBuilder
             return 0;
         }
 
-        return $line->amount - (int) round($line->amount * 100 / (100 + $line->tax_rate));
+        $net = $line->amount - (int) $line->discount_amount;
+
+        return $net - (int) round($net * 100 / (100 + $line->tax_rate));
     }
 
     protected function minimumCharge(Invoice $invoice): int
