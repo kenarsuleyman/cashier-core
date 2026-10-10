@@ -1,0 +1,143 @@
+<?php
+
+namespace CashierCore\Models;
+
+use CashierCore\Billing\PaymentProcessor;
+use CashierCore\Cashier;
+use CashierCore\Enums\DeclineType;
+use CashierCore\Enums\PaymentStatus;
+use CashierCore\Gateway\Data\CustomerProfile;
+use CashierCore\Gateway\Data\Money;
+use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Model;
+
+/**
+ * One attempt to collect money through a gateway (the write-ahead ledger).
+ *
+ * @property string $id
+ * @property string $gateway
+ * @property string|null $gateway_payment_id
+ * @property string $idempotency_key
+ * @property int $amount
+ * @property int $refunded_amount
+ * @property string $currency
+ * @property PaymentStatus $status
+ * @property int $attempt
+ * @property bool $off_session
+ * @property bool $save_card
+ * @property DeclineType|null $decline_type
+ * @property string|null $failure_code
+ * @property string|null $failure_message
+ * @property string|null $gateway_reference
+ * @property \Illuminate\Support\Carbon|null $paid_at
+ */
+class Payment extends Model
+{
+    use HasUlids;
+
+    protected $table = 'cashier_payments';
+
+    protected $guarded = [];
+
+    protected $casts = [
+        'status' => PaymentStatus::class,
+        'decline_type' => DeclineType::class,
+        'off_session' => 'boolean',
+        'save_card' => 'boolean',
+        'customer_snapshot' => 'array',
+        'metadata' => 'array',
+        'raw' => 'array',
+        'paid_at' => 'datetime',
+    ];
+
+    public function billable()
+    {
+        return $this->morphTo();
+    }
+
+    public function owner()
+    {
+        return $this->billable();
+    }
+
+    public function subscription()
+    {
+        return $this->belongsTo(Cashier::$subscriptionModel);
+    }
+
+    public function invoice()
+    {
+        return $this->belongsTo(Invoice::class);
+    }
+
+    public function paymentMethod()
+    {
+        return $this->belongsTo(PaymentMethod::class)->withTrashed();
+    }
+
+    public function refunds()
+    {
+        return $this->hasMany(Refund::class);
+    }
+
+    public function money(): Money
+    {
+        return new Money($this->amount, $this->currency);
+    }
+
+    public function amount(): string
+    {
+        return Cashier::formatAmount($this->amount, $this->currency);
+    }
+
+    public function rawAmount(): int
+    {
+        return $this->amount;
+    }
+
+    public function isSucceeded(): bool
+    {
+        return $this->status === PaymentStatus::Succeeded;
+    }
+
+    public function isFailed(): bool
+    {
+        return $this->status === PaymentStatus::Failed;
+    }
+
+    public function isProcessing(): bool
+    {
+        return $this->status === PaymentStatus::Processing;
+    }
+
+    public function requiresAction(): bool
+    {
+        return $this->status === PaymentStatus::RequiresAction;
+    }
+
+    public function isRefundable(): bool
+    {
+        return $this->isSucceeded() && $this->refunded_amount < $this->amount;
+    }
+
+    /**
+     * A signed link (valid 7 days) where the customer completes this payment (3DS / hosted page).
+     */
+    public function payUrl(): string
+    {
+        return \Illuminate\Support\Facades\URL::temporarySignedRoute('cashier.payments.show', now()->addDays(7), ['payment' => $this->id]);
+    }
+
+    public function customerProfile(): ?CustomerProfile
+    {
+        return $this->customer_snapshot ? CustomerProfile::fromArray($this->customer_snapshot) : null;
+    }
+
+    /**
+     * Refund the payment, fully or partially (amount in minor units).
+     */
+    public function refund(?int $amount = null, ?string $reason = null): Refund
+    {
+        return app(PaymentProcessor::class)->refund($this, $amount, $reason);
+    }
+}

@@ -1,0 +1,305 @@
+<?php
+
+namespace CashierCore\Billing;
+
+use CashierCore\Cashier;
+use CashierCore\Checkout;
+use CashierCore\Enums\DeclineType;
+use CashierCore\Enums\PaymentStatus;
+use CashierCore\Events\PaymentRefunded;
+use CashierCore\Exceptions\IncompletePayment;
+use CashierCore\Exceptions\InvalidCustomer;
+use CashierCore\Exceptions\InvalidGatewayRequest;
+use CashierCore\Exceptions\InvalidSignature;
+use CashierCore\Gateway\Data\CardData;
+use CashierCore\Gateway\Data\ChargeRequest;
+use CashierCore\Gateway\Data\ChargeResult;
+use CashierCore\Gateway\Data\LineItem;
+use CashierCore\Gateway\Data\Money;
+use CashierCore\Gateway\Data\OnSessionChargeRequest;
+use CashierCore\Gateway\Data\PendingPaymentContext;
+use CashierCore\Gateway\Data\RefundRequest;
+use CashierCore\Models\Invoice;
+use CashierCore\Models\Payment;
+use CashierCore\Models\PaymentMethod;
+use CashierCore\Models\Refund;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
+use Throwable;
+
+/**
+ * Every movement of money goes through here.
+ *
+ * Write-ahead: a payment row is committed before the gateway is called, so a
+ * charge whose outcome is unknown is reconciled (looked up), never re-sent.
+ */
+class PaymentProcessor
+{
+    public function __construct(protected PaymentFinalizer $finalizer)
+    {
+    }
+
+    /**
+     * Charge an open invoice with a stored card (without 3DS).
+     *
+     * @param  bool  $throw  false for the billing run; true when the caller wants an exception on failure.
+     *
+     * @throws IncompletePayment when $throw is true and the payment did not succeed.
+     */
+    public function collectInvoice(Invoice $invoice, bool $throw = false, ?PaymentMethod $paymentMethod = null): Payment
+    {
+        $billable = $invoice->billable;
+        $paymentMethod ??= $invoice->subscription?->paymentMethod ?? $billable->defaultPaymentMethod();
+        $gateway = $paymentMethod?->gateway ?? $invoice->subscription?->gateway ?? config('cashier.gateway');
+
+        $payment = DB::transaction(function () use ($invoice, $paymentMethod, $gateway) {
+            $invoice = Invoice::query()->lockForUpdate()->find($invoice->id);
+
+            if (! $invoice->isOpen() || $invoice->amount_due <= 0) {
+                throw new InvalidArgumentException("Invoice [{$invoice->id}] is not open for payment.");
+            }
+
+            $inFlight = $invoice->payments()->whereIn('status', [PaymentStatus::Processing, PaymentStatus::Pending])->first();
+
+            if ($inFlight) {
+                return $inFlight;
+            }
+
+            return $this->newPayment($invoice->billable, $gateway, new Money($invoice->amount_due, $invoice->currency), [
+                'invoice_id' => $invoice->id,
+                'subscription_id' => $invoice->subscription_id,
+                'payment_method_id' => $paymentMethod?->id,
+                'attempt' => $invoice->attempt_count + 1,
+                'off_session' => true,
+                'status' => PaymentStatus::Processing,
+                'description' => $this->invoiceDescription($invoice),
+            ]);
+        });
+
+        if ($payment->wasRecentlyCreated) {
+            $result = $paymentMethod
+                ? $this->sendCharge($payment, $paymentMethod, LineItemAllocator::allocate($invoice->fresh('lines')))
+                : ChargeResult::failed($payment->idempotency_key, 'no_payment_method', 'The customer has no payment method.', DeclineType::Hard);
+
+            $payment = $this->finalizer->finalize($payment, $result);
+        }
+
+        if ($throw) {
+            $this->throwUnlessSucceeded($payment);
+        }
+
+        return $payment;
+    }
+
+    /**
+     * Charge a stored card for an amount that is not tied to an invoice.
+     *
+     * @throws IncompletePayment
+     */
+    public function chargeOffSession(Model $billable, Money $amount, PaymentMethod $paymentMethod, array $options = []): Payment
+    {
+        $payment = $this->newPayment($billable, $paymentMethod->gateway, $amount, [
+            'payment_method_id' => $paymentMethod->id,
+            'off_session' => true,
+            'status' => PaymentStatus::Processing,
+            'description' => $options['description'] ?? __('Payment'),
+            'metadata' => $options['metadata'] ?? null,
+        ]);
+
+        $items = $options['items'] ?? [new LineItem('charge', $payment->description, $amount, category: $options['category'] ?? 'General')];
+
+        $payment = $this->finalizer->finalize($payment, $this->sendCharge($payment, $paymentMethod, $items, recurring: false));
+
+        $this->throwUnlessSucceeded($payment);
+
+        return $payment;
+    }
+
+    /**
+     * Start a payment the customer completes on a 3DS or hosted page.
+     *
+     * @param  CardData|PaymentMethod|null  $source  null = the gateway's hosted page.
+     */
+    public function beginOnSession(
+        Model $billable,
+        Money $amount,
+        CardData|PaymentMethod|null $source,
+        array $options = [],
+        ?Invoice $invoice = null,
+    ): Checkout {
+        $gateway = $source instanceof PaymentMethod ? $source->gateway : ($invoice?->subscription?->gateway ?? $options['gateway'] ?? config('cashier.gateway'));
+
+        $payment = $this->newPayment($billable, $gateway, $amount, [
+            'invoice_id' => $invoice?->id,
+            'subscription_id' => $invoice?->subscription_id,
+            'payment_method_id' => $source instanceof PaymentMethod ? $source->id : null,
+            'attempt' => $invoice ? $invoice->attempt_count + 1 : 1,
+            'off_session' => false,
+            'save_card' => (bool) ($options['save_card'] ?? ($invoice?->subscription_id !== null)),
+            'status' => PaymentStatus::RequiresAction,
+            'description' => $options['description'] ?? ($invoice ? $this->invoiceDescription($invoice) : __('Payment')),
+            'success_url' => $options['success_url'] ?? null,
+            'cancel_url' => $options['cancel_url'] ?? null,
+            'metadata' => $options['metadata'] ?? null,
+        ]);
+
+        $items = $invoice
+            ? LineItemAllocator::allocate($invoice->fresh('lines'))
+            : ($options['items'] ?? [new LineItem('charge', $payment->description, $amount, category: $options['category'] ?? 'General')]);
+
+        $action = Cashier::gateway($gateway)->beginOnSession(new OnSessionChargeRequest(
+            amount: $amount,
+            customer: $payment->customerProfile(),
+            idempotencyKey: $payment->idempotency_key,
+            items: $items,
+            source: $source instanceof PaymentMethod ? $source->toCardToken() : $source,
+            saveCard: $payment->save_card,
+            returnUrl: route('cashier.callback', [$gateway, $payment->id]),
+            description: $payment->description,
+            recurring: $invoice?->subscription_id !== null,
+            installments: (int) ($options['installments'] ?? 1),
+            metadata: $options['metadata'] ?? [],
+        ));
+
+        $payment->forceFill(['gateway_reference' => $action->gatewayReference])->save();
+
+        return new Checkout($payment, $action);
+    }
+
+    /**
+     * Complete an on-session payment from the gateway callback.
+     */
+    public function completeOnSession(Payment $payment, Request $request): Payment
+    {
+        if ($payment->status->isFinal()) {
+            return $payment;
+        }
+
+        try {
+            $result = Cashier::gateway($payment->gateway)->completeOnSession($request, new PendingPaymentContext(
+                paymentId: $payment->id,
+                idempotencyKey: $payment->idempotency_key,
+                amount: $payment->money(),
+                gatewayReference: $payment->gateway_reference,
+                customer: $payment->customerProfile(),
+                saveCard: $payment->save_card,
+                metadata: $payment->metadata ?? [],
+            ));
+        } catch (InvalidSignature $e) {
+            $result = ChargeResult::failed($payment->idempotency_key, 'invalid_signature', $e->getMessage(), DeclineType::Hard);
+        }
+
+        $payment = $this->finalizer->finalize($payment, $result);
+
+        // Card verification charges (setupPaymentMethod) are refunded right away.
+        if ($payment->isSucceeded() && ($payment->metadata['cashier_setup'] ?? false) && $payment->refunded_amount === 0) {
+            rescue(fn () => $this->refund($payment, reason: 'card_verification'));
+        }
+
+        return $payment->refresh();
+    }
+
+    /**
+     * Refund a payment, fully or partially.
+     */
+    public function refund(Payment $payment, ?int $amount = null, ?string $reason = null): Refund
+    {
+        $amount ??= $payment->amount - $payment->refunded_amount;
+
+        if (! $payment->isSucceeded() || $amount <= 0 || $amount > $payment->amount - $payment->refunded_amount) {
+            throw new InvalidArgumentException("Payment [{$payment->id}] cannot be refunded by {$amount}.");
+        }
+
+        $refund = $payment->refunds()->create([
+            'amount' => $amount,
+            'currency' => $payment->currency,
+            'idempotency_key' => Cashier::newIdempotencyKey('rf'),
+            'status' => 'pending',
+            'reason' => $reason,
+        ]);
+
+        $result = Cashier::gateway($payment->gateway)->refund(new RefundRequest(
+            gatewayPaymentId: (string) $payment->gateway_payment_id,
+            paymentIdempotencyKey: $payment->idempotency_key,
+            amount: new Money($amount, $payment->currency),
+            idempotencyKey: $refund->idempotency_key,
+            reason: $reason,
+        ));
+
+        $refund->forceFill([
+            'status' => $result->succeeded ? 'succeeded' : 'failed',
+            'gateway_refund_id' => $result->gatewayRefundId,
+            'failure_message' => $result->failureMessage,
+            'raw' => $result->raw,
+        ])->save();
+
+        if ($result->succeeded) {
+            $payment->increment('refunded_amount', $amount);
+            PaymentRefunded::dispatch($payment, $refund);
+        }
+
+        return $refund;
+    }
+
+    protected function sendCharge(Payment $payment, PaymentMethod $paymentMethod, array $items, bool $recurring = true): ChargeResult
+    {
+        try {
+            return Cashier::gateway($payment->gateway)->charge(new ChargeRequest(
+                amount: $payment->money(),
+                card: $paymentMethod->toCardToken(),
+                customer: $payment->customerProfile(),
+                idempotencyKey: $payment->idempotency_key,
+                items: $items,
+                description: (string) $payment->description,
+                orderReference: $payment->invoice?->number,
+                recurring: $recurring,
+                metadata: $payment->metadata ?? [],
+            ));
+        } catch (InvalidGatewayRequest $e) {
+            // The gateway rejected the request itself: nothing was charged.
+            return ChargeResult::failed($payment->idempotency_key, $e->errorCode ?? 'invalid_request', $e->getMessage(), DeclineType::Hard);
+        } catch (Throwable $e) {
+            report($e);
+
+            // We cannot know whether the gateway charged the card: reconcile before retrying.
+            return ChargeResult::unknown($payment->idempotency_key, $e->getMessage());
+        }
+    }
+
+    protected function newPayment(Model $billable, string $gateway, Money $amount, array $attributes): Payment
+    {
+        if (! method_exists($billable, 'cashierCustomerProfile')) {
+            throw InvalidCustomer::missingDetails($billable, 'Billable trait');
+        }
+
+        return Payment::create(array_merge([
+            'billable_type' => $billable->getMorphClass(),
+            'billable_id' => $billable->getKey(),
+            'gateway' => $gateway,
+            'idempotency_key' => Cashier::newIdempotencyKey(),
+            'amount' => $amount->amount,
+            'currency' => $amount->currency,
+            'customer_snapshot' => $billable->cashierCustomerProfile($gateway)->toArray(),
+        ], $attributes));
+    }
+
+    protected function invoiceDescription(Invoice $invoice): string
+    {
+        return $invoice->number ? __('Invoice :number', ['number' => $invoice->number]) : __('Invoice');
+    }
+
+    protected function throwUnlessSucceeded(Payment $payment): void
+    {
+        if ($payment->isSucceeded()) {
+            return;
+        }
+
+        throw match (true) {
+            $payment->isProcessing() => IncompletePayment::unknown($payment),
+            $payment->decline_type === DeclineType::Authentication => IncompletePayment::actionRequired($payment),
+            default => IncompletePayment::failed($payment),
+        };
+    }
+}
