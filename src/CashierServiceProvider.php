@@ -3,6 +3,7 @@
 namespace CashierCore;
 
 use CashierCore\Console\BillCommand;
+use CashierCore\Console\HealthCommand;
 use CashierCore\Console\ReconcileCommand;
 use CashierCore\Contracts\InvoiceIssuer;
 use CashierCore\Contracts\InvoiceRenderer;
@@ -59,7 +60,7 @@ class CashierServiceProvider extends ServiceProvider
                 __DIR__.'/../resources/views' => $this->app->resourcePath('views/vendor/cashier'),
             ], 'cashier-views');
 
-            $this->commands([BillCommand::class, ReconcileCommand::class]);
+            $this->commands([BillCommand::class, HealthCommand::class, ReconcileCommand::class]);
         }
     }
 }

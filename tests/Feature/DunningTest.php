@@ -182,4 +182,17 @@ class DunningTest extends TestCase
         $this->assertTrue($payment->isSucceeded());
         $this->assertSame(SubscriptionStatus::Active, $subscription->fresh()->status);
     }
+
+    public function test_health_command(): void
+    {
+        $this->artisan('cashier:health')->assertFailed();
+
+        [$user, $subscription] = $this->subscribed();
+        $this->artisan('cashier:bill')->assertSuccessful();
+        $this->artisan('cashier:health')->assertSuccessful();
+
+        // Two hours later nothing ran and a renewal is overdue.
+        \Illuminate\Support\Carbon::setTestNow('2026-02-15 12:00:00');
+        $this->artisan('cashier:health')->expectsOutputToContain('overdue')->assertFailed();
+    }
 }
