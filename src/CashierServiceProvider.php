@@ -3,14 +3,17 @@
 namespace CashierCore;
 
 use CashierCore\Console\BillCommand;
+use CashierCore\Console\DoctorCommand;
 use CashierCore\Console\HealthCommand;
 use CashierCore\Console\ReconcileCommand;
 use CashierCore\Contracts\InvoiceIssuer;
 use CashierCore\Contracts\InvoiceRenderer;
 use CashierCore\Contracts\PriceRepository;
+use CashierCore\Events\GatewayCalled;
 use CashierCore\Events\InvoicePaid;
 use CashierCore\Gateway\GatewayManager;
 use CashierCore\Invoices\DompdfInvoiceRenderer;
+use CashierCore\Listeners\LogGatewayCall;
 use CashierCore\Prices\ConfigPriceRepository;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
@@ -39,6 +42,9 @@ class CashierServiceProvider extends ServiceProvider
             }
         });
 
+        // Every gateway API call, when CASHIER_LOGGER names a log channel.
+        Event::listen(GatewayCalled::class, LogGatewayCall::class);
+
         if (Cashier::$registersRoutes) {
             Route::group([
                 'prefix' => config('cashier.path'),
@@ -60,7 +66,7 @@ class CashierServiceProvider extends ServiceProvider
                 __DIR__.'/../resources/views' => $this->app->resourcePath('views/vendor/cashier'),
             ], 'cashier-views');
 
-            $this->commands([BillCommand::class, HealthCommand::class, ReconcileCommand::class]);
+            $this->commands([BillCommand::class, DoctorCommand::class, HealthCommand::class, ReconcileCommand::class]);
         }
     }
 }

@@ -163,7 +163,7 @@ class PaymentProcessor
             metadata: $options['metadata'] ?? [],
         ));
 
-        $payment->forceFill(['gateway_reference' => $action->gatewayReference])->save();
+        $payment->forceFill(['gateway_reference' => $action->gatewayReference, 'gateway_state' => $action->state ?: null])->save();
 
         return new Checkout($payment, $action);
     }
@@ -186,6 +186,7 @@ class PaymentProcessor
                 customer: $payment->customerProfile(),
                 saveCard: $payment->save_card,
                 metadata: $payment->metadata ?? [],
+                state: $payment->gateway_state ?? [],
             ));
         } catch (InvalidSignature $e) {
             $result = ChargeResult::failed($payment->idempotency_key, 'invalid_signature', $e->getMessage(), DeclineType::Hard);

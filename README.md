@@ -184,6 +184,21 @@ $payment->refund();              // the rest
 
 `charge()` throws `IncompletePayment` when the payment is declined, needs 3DS, or has an unknown outcome. In the unknown case the reconciler resolves the payment automatically.
 
+**Payment options** can be a plain array or a fluent `PaymentOptions`. An unknown array key ("sucess_url") throws, suggesting the right name, instead of being ignored:
+
+```php
+use CashierCore\PaymentOptions;
+
+return $user->pay(4900, PaymentOptions::make()
+    ->card($cardData)
+    ->saveCard()
+    ->installments(3)
+    ->successUrl(route('orders.thanks'))
+    ->metadata(['order' => $order->id]));
+```
+
+The same options work for `charge()`, `checkoutCharge()`, `setupPaymentMethod()` and `newSubscription(...)->checkout()`.
+
 ## Invoices, receipts, coupons, balance
 
 ```php
@@ -205,12 +220,34 @@ $user->balance();
 - **Invoice numbers** are gapless per series and year (`INV-2026-000001`).
 - **Receipts are not legal invoices.** To issue e-Arşiv / e-Fatura, bind `CashierCore\Contracts\InvoiceIssuer`; it is called for every paid invoice.
 
+## Several merchant accounts of one gateway
+
+A gateway name can carry a connection, `driver:connection`. The driver's factory receives the connection name and reads that connection's configuration (see each driver's README):
+
+```php
+$user->newSubscription('default', 'pro-monthly')->gateway('garanti:storeB')->create($method);
+Cashier::gateway('iyzico:marketplace')->installmentOptions(Money::of(10000, 'TRY'), '552879');
+```
+
+Payments, payment methods and customers remember the full name, so renewals, refunds and reconciliation use the same account.
+
+## Health check and logging
+
+```bash
+php artisan cashier:doctor                      # every registered gateway
+php artisan cashier:doctor --gateway=garanti:storeB
+```
+
+`cashier:doctor` reports each driver's configuration problems and whether its API answers (drivers implement `CashierCore\Contracts\ChecksHealth`).
+
+Set `CASHIER_LOGGER` to a log channel to log every gateway API call, with card data and secrets masked by the driver. Each call also dispatches `CashierCore\Events\GatewayCalled`, which you can listen to for metrics.
+
 ## Events
 
 - **Subscriptions:** `SubscriptionCreated`, `SubscriptionUpdated`, `SubscriptionRenewed`, `SubscriptionPaymentFailed`, `SubscriptionCanceled`, `SubscriptionPaused`, `SubscriptionResumed`.
 - **Payments:** `PaymentSucceeded`, `PaymentFailed`, `PaymentActionRequired`, `PaymentRefunded`, `PaymentReconciliationStalled`.
 - **Invoices:** `InvoiceFinalized`, `InvoicePaid`.
-- **Gateway:** `ChargebackReceived`, `WebhookReceived`, `WebhookHandled`.
+- **Gateway:** `ChargebackReceived`, `WebhookReceived`, `WebhookHandled`, `GatewayCalled`.
 
 ## Routes
 
@@ -250,8 +287,12 @@ $gateway->assertCharged(19900, times: 2);
 Implement `CashierCore\Contracts\Gateway` and register it:
 
 ```php
-Cashier::extend('mygateway', fn ($app) => new MyGateway(...));
+// $connection is null for "mygateway" and "storeB" for "mygateway:storeB".
+Cashier::extend('mygateway', fn ($app, ?string $connection = null) => new MyGateway(...));
 ```
+
+- **Keep driver data in `PendingAction::$state`, not in strings.** Whatever an on-session flow needs at completion (the flow used, a card stored before 3DS…) goes in the `state` array; the engine stores it with the payment and hands it back as `PendingPaymentContext::$state` (`$context->state('savedCard.token')`).
+- **Optional interfaces:** `UpdatesCards`, `SupportsInstallments`, `ChecksHealth` (for `cashier:doctor`). Dispatch `GatewayCalled` from your HTTP client, with card data masked.
 
 - **Report outcomes, don't throw.** Declines and timeouts are returned as `ChargeResult` (`failed` with a `DeclineType`, `requiresAction`, `unknown`), never thrown.
 - **`findPayment()` must find a payment by the idempotency key.**

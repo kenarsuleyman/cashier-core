@@ -29,22 +29,28 @@ final readonly class PendingAction implements Responsable
         public string $gatewayReference,
         public ?CarbonImmutable $expiresAt = null,
         public array $raw = [],
+        /**
+         * Driver-private data the engine stores with the payment and hands back in
+         * PendingPaymentContext::$state (e.g. the flow used, a card stored before 3DS).
+         * Must be JSON-serialisable.
+         */
+        public array $state = [],
     ) {
     }
 
-    public static function html(string $html, string $reference, array $raw = []): self
+    public static function html(string $html, string $reference, array $raw = [], array $state = []): self
     {
-        return new self(self::HTML, $html, $reference, raw: $raw);
+        return new self(self::HTML, $html, $reference, raw: $raw, state: $state);
     }
 
-    public static function redirect(string $url, string $reference, ?CarbonImmutable $expiresAt = null, array $raw = []): self
+    public static function redirect(string $url, string $reference, ?CarbonImmutable $expiresAt = null, array $raw = [], array $state = []): self
     {
-        return new self(self::REDIRECT, $url, $reference, $expiresAt, $raw);
+        return new self(self::REDIRECT, $url, $reference, $expiresAt, $raw, $state);
     }
 
-    public static function embed(string $snippet, string $reference, ?CarbonImmutable $expiresAt = null, array $raw = []): self
+    public static function embed(string $snippet, string $reference, ?CarbonImmutable $expiresAt = null, array $raw = [], array $state = []): self
     {
-        return new self(self::EMBED, $snippet, $reference, $expiresAt, $raw);
+        return new self(self::EMBED, $snippet, $reference, $expiresAt, $raw, $state);
     }
 
     public function toResponse($request)

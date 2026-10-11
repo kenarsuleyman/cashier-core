@@ -114,6 +114,10 @@ return [
     |--------------------------------------------------------------------------
     | Logger
     |--------------------------------------------------------------------------
+    |
+    | A log channel for every gateway API call (CashierCore\Events\GatewayCalled).
+    | Drivers mask card data and secrets before dispatching the event.
+    |
     */
 
     'logger' => env('CASHIER_LOGGER'),

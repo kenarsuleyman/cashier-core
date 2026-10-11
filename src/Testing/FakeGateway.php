@@ -2,6 +2,7 @@
 
 namespace CashierCore\Testing;
 
+use CashierCore\Contracts\ChecksHealth;
 use CashierCore\Contracts\Gateway;
 use CashierCore\Contracts\UpdatesCards;
 use CashierCore\Enums\ChargeStatus;
@@ -14,6 +15,7 @@ use CashierCore\Gateway\Data\CardToken;
 use CashierCore\Gateway\Data\ChargeRequest;
 use CashierCore\Gateway\Data\ChargeResult;
 use CashierCore\Gateway\Data\CustomerProfile;
+use CashierCore\Gateway\Data\HealthCheck;
 use CashierCore\Gateway\Data\Money;
 use CashierCore\Gateway\Data\OnSessionChargeRequest;
 use CashierCore\Gateway\Data\PaymentLookup;
@@ -33,7 +35,7 @@ use PHPUnit\Framework\Assert;
  *   $fake->timeoutNext(actuallyCharged: true);
  *   $fake->assertCharged(19900);
  */
-class FakeGateway implements Gateway, UpdatesCards
+class FakeGateway implements ChecksHealth, Gateway, UpdatesCards
 {
     /** @var array<string, CardToken> */
     public array $cards = [];
@@ -49,6 +51,9 @@ class FakeGateway implements Gateway, UpdatesCards
 
     /** @var list<OnSessionChargeRequest> */
     public array $onSessionRequests = [];
+
+    /** @var list<PendingPaymentContext> contexts handed back to completeOnSession() */
+    public array $completedContexts = [];
 
     /** @var list<callable(string): ChargeResult> scripted outcomes for the next charges */
     protected array $script = [];
@@ -169,7 +174,8 @@ class FakeGateway implements Gateway, UpdatesCards
     {
         $this->onSessionRequests[] = $request;
 
-        return PendingAction::redirect('https://fake-gateway.test/pay/'.$request->idempotencyKey, $request->idempotencyKey);
+        return PendingAction::redirect('https://fake-gateway.test/pay/'.$request->idempotencyKey, $request->idempotencyKey,
+            state: ['flow' => $request->source === null ? 'hosted' : 'card', 'save' => $request->saveCard]);
     }
 
     /**
@@ -177,6 +183,8 @@ class FakeGateway implements Gateway, UpdatesCards
      */
     public function completeOnSession(Request $callback, PendingPaymentContext $context): ChargeResult
     {
+        $this->completedContexts[] = $context;
+
         if ($callback->input('signature') === 'invalid') {
             throw InvalidSignature::callback('fake');
         }
@@ -269,5 +277,10 @@ class FakeGateway implements Gateway, UpdatesCards
         }
 
         return $result;
+    }
+
+    public function healthCheck(): array
+    {
+        return [HealthCheck::pass('fake gateway', 'always healthy')];
     }
 }

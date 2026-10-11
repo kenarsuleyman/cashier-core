@@ -168,10 +168,13 @@ class SubscriptionBuilder
      * Create the subscription and let the customer pay the first invoice on a 3DS / hosted page.
      * The card used is saved and charged for renewals.
      *
-     * Options: success_url, cancel_url, card (CardData for the gateway's 3DS page; omit for its hosted page).
+     * Options (see PaymentOptions): success_url, cancel_url, card (CardData for the gateway's 3DS page; omit
+     * for its hosted page), installments, metadata.
      */
-    public function checkout(array $options = []): Checkout
+    public function checkout(array|PaymentOptions $options = []): Checkout
     {
+        $options = PaymentOptions::from($options)->toArray();
+
         if ($this->trialEnd()) {
             throw new SubscriptionUpdateFailure('Subscriptions with a trial must be created with create(); collect a card first.');
         }

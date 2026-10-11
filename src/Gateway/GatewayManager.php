@@ -9,6 +9,10 @@ use Illuminate\Support\Manager;
 /**
  * Resolves gateway drivers registered with Cashier::extend().
  *
+ * A name may carry a connection: "garanti:storeB" resolves the "garanti" driver with
+ * connection "storeB" (the factory receives it as its second argument), so one app can
+ * bill through several merchant accounts of the same gateway.
+ *
  * @method Gateway driver(string|null $driver = null)
  */
 class GatewayManager extends Manager
@@ -17,6 +21,16 @@ class GatewayManager extends Manager
     {
         return $this->config->get('cashier.gateway')
             ?? throw GatewayMisconfigured::noDefault();
+    }
+
+    /**
+     * Names of the registered drivers.
+     *
+     * @return list<string>
+     */
+    public function registered(): array
+    {
+        return array_keys($this->customCreators);
     }
 
     /**
@@ -31,10 +45,22 @@ class GatewayManager extends Manager
 
     protected function createDriver($driver)
     {
-        if (! isset($this->customCreators[$driver])) {
-            throw GatewayMisconfigured::unknown($driver);
+        [$name, $connection] = static::parse($driver);
+
+        if (! isset($this->customCreators[$name])) {
+            throw GatewayMisconfigured::unknown($name);
         }
 
-        return parent::createDriver($driver);
+        return $this->customCreators[$name]($this->container, $connection);
+    }
+
+    /**
+     * @return array{0: string, 1: string|null} driver name and connection
+     */
+    public static function parse(string $name): array
+    {
+        $parts = explode(':', $name, 2);
+
+        return [$parts[0], isset($parts[1]) && $parts[1] !== '' ? $parts[1] : null];
     }
 }

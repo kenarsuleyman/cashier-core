@@ -7,6 +7,7 @@ use CashierCore\Checkout;
 use CashierCore\Gateway\Data\CardData;
 use CashierCore\Gateway\Data\CardToken;
 use CashierCore\Models\PaymentMethod;
+use CashierCore\PaymentOptions;
 use Illuminate\Support\Facades\DB;
 
 trait ManagesPaymentMethods
@@ -141,8 +142,9 @@ trait ManagesPaymentMethods
      *
      * Options: success_url, cancel_url, card (CardData), amount (minor units, default the gateway minimum).
      */
-    public function setupPaymentMethod(array $options = []): Checkout
+    public function setupPaymentMethod(array|PaymentOptions $options = []): Checkout
     {
+        $options = PaymentOptions::from($options)->toArray();
         $gateway = $options['gateway'] ?? config('cashier.gateway');
         $amount = (int) ($options['amount'] ?? Cashier::gateway($gateway)->capabilities()->minimumCharge);
 

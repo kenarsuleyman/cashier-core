@@ -15,6 +15,13 @@ final readonly class PendingPaymentContext
         public CustomerProfile $customer,
         public bool $saveCard = false,
         public array $metadata = [],
+        /** What the driver put in PendingAction::$state when the payment began. */
+        public array $state = [],
     ) {
+    }
+
+    public function state(string $key, mixed $default = null): mixed
+    {
+        return data_get($this->state, $key, $default);
     }
 }

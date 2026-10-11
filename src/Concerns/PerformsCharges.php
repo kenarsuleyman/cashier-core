@@ -10,6 +10,7 @@ use CashierCore\Gateway\Data\Money;
 use CashierCore\Models\Payment;
 use CashierCore\Models\PaymentMethod;
 use CashierCore\Models\Refund;
+use CashierCore\PaymentOptions;
 
 trait PerformsCharges
 {
@@ -25,8 +26,9 @@ trait PerformsCharges
      *
      * @throws \CashierCore\Exceptions\IncompletePayment
      */
-    public function charge(int $amount, PaymentMethod|int|string|null $paymentMethod = null, array $options = []): Payment
+    public function charge(int $amount, PaymentMethod|int|string|null $paymentMethod = null, array|PaymentOptions $options = []): Payment
     {
+        $options = PaymentOptions::from($options)->toArray();
         $method = $paymentMethod !== null ? $this->findPaymentMethod($paymentMethod) : $this->defaultPaymentMethod();
 
         if (! $method) {
@@ -44,11 +46,12 @@ trait PerformsCharges
     /**
      * Let the customer pay on a 3DS / hosted page. Return the Checkout from your controller.
      *
-     * Options: success_url, cancel_url, description, card (CardData) or payment_method (stored card for 3DS),
-     * save_card, currency, installments, metadata. Without card/payment_method the gateway's hosted page is used.
+     * See PaymentOptions: success_url, cancel_url, description, card (CardData) or payment_method (stored card
+     * for 3DS), save_card, currency, installments, metadata. Without card/payment_method the gateway's hosted page is used.
      */
-    public function pay(int $amount, array $options = []): Checkout
+    public function pay(int $amount, array|PaymentOptions $options = []): Checkout
     {
+        $options = PaymentOptions::from($options)->toArray();
         $source = $options['card'] ?? (isset($options['payment_method']) ? $this->findPaymentMethod($options['payment_method']) : null);
 
         return app(PaymentProcessor::class)->beginOnSession(
@@ -62,9 +65,9 @@ trait PerformsCharges
     /**
      * Hosted checkout for a single product.
      */
-    public function checkoutCharge(int $amount, string $name, int $quantity = 1, array $options = []): Checkout
+    public function checkoutCharge(int $amount, string $name, int $quantity = 1, array|PaymentOptions $options = []): Checkout
     {
-        return $this->pay($amount * $quantity, ['description' => $quantity > 1 ? "{$quantity} × {$name}" : $name] + $options);
+        return $this->pay($amount * $quantity, ['description' => $quantity > 1 ? "{$quantity} × {$name}" : $name] + PaymentOptions::from($options)->toArray());
     }
 
     /**

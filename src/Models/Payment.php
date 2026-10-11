@@ -29,6 +29,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $failure_code
  * @property string|null $failure_message
  * @property string|null $gateway_reference
+ * @property array|null $gateway_state driver-private state of an on-session payment
  * @property \Illuminate\Support\Carbon|null $paid_at
  */
 class Payment extends Model
@@ -47,6 +48,7 @@ class Payment extends Model
         'customer_snapshot' => 'array',
         'metadata' => 'array',
         'raw' => 'array',
+        'gateway_state' => 'array',
         'paid_at' => 'datetime',
     ];
 
