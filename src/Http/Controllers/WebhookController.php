@@ -37,7 +37,7 @@ class WebhookController extends Controller
 
         match ($event->type) {
             WebhookType::PaymentSucceeded => $payment && $finalizer->finalize($payment, ChargeResult::succeeded(
-                $payment->idempotency_key, $event->gatewayPaymentId, $event->amount, raw: $event->raw,
+                $payment->idempotency_key, $event->gatewayPaymentId, $event->amount, $event->savedCard, $event->raw,
             )),
             WebhookType::PaymentFailed => $payment && $finalizer->finalize($payment, ChargeResult::failed(
                 $payment->idempotency_key, 'webhook_failure', null, DeclineType::Soft, $event->gatewayPaymentId, $event->raw,

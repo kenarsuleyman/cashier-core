@@ -222,6 +222,37 @@ class SubscriptionsTest extends TestCase
         $this->assertSame($subscription->payment_method_id, $subscription->payments()->first()->payment_method_id);
     }
 
+    public function test_a_card_reported_only_by_the_webhook_is_attached_after_the_callback(): void
+    {
+        $user = $this->createCustomer();
+        $checkout = $user->newSubscription('default', 'pro-monthly')->checkout();
+        $payment = $checkout->payment();
+
+        // The customer comes back first: paid, but the gateway has not said which card it stored.
+        $this->post(route('cashier.callback', ['fake', $payment->id]), ['status' => 'success', 'card' => 'later']);
+
+        $subscription = $user->subscription();
+        $this->assertSame(SubscriptionStatus::Active, $subscription->status);
+        $this->assertNull($subscription->payment_method_id);
+
+        $card = ['gateway' => 'fake', 'customerReference' => 'cus_late', 'token' => 'card_late', 'brand' => 'MASTER_CARD', 'lastFour' => '0008'];
+        $this->postJson(route('cashier.webhook', 'fake'), [
+            'type' => 'payment_succeeded', 'idempotency_key' => $payment->idempotency_key, 'saved_card' => $card,
+        ], ['X-Fake-Signature' => 'valid'])->assertOk();
+
+        $method = $user->fresh()->defaultPaymentMethod();
+        $this->assertSame('card_late', $method->token);
+        $this->assertSame('cus_late', $user->cashierCustomer('fake')->reference);
+        $this->assertSame($method->id, $payment->fresh()->payment_method_id);
+        $this->assertSame($method->id, $subscription->fresh()->payment_method_id);
+
+        // A repeated webhook changes nothing.
+        $this->postJson(route('cashier.webhook', 'fake'), [
+            'type' => 'payment_succeeded', 'idempotency_key' => $payment->idempotency_key, 'saved_card' => ['token' => 'other'] + $card,
+        ], ['X-Fake-Signature' => 'valid'])->assertOk();
+        $this->assertCount(1, $user->fresh()->paymentMethods);
+    }
+
     public function test_billing_anchor_prorates_the_first_period(): void
     {
         $user = $this->customerWithCard();

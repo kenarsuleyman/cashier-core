@@ -12,6 +12,11 @@ final readonly class WebhookEvent
         public ?string $idempotencyKey = null,
         public ?Money $amount = null,
         public array $raw = [],
+        /**
+         * The card stored during the payment, for gateways that only report it in the webhook
+         * (PayTR). Attached even when the callback already completed the payment.
+         */
+        public ?CardToken $savedCard = null,
     ) {
     }
 }

@@ -195,7 +195,8 @@ class FakeGateway implements ChecksHealth, Gateway, UpdatesCards
 
         $card = null;
 
-        if ($context->saveCard) {
+        // ?card=later: the gateway reports the stored card only in its webhook (as PayTR does).
+        if ($context->saveCard && $callback->input('card') !== 'later') {
             $card = $this->saveCard($context->customer, new CardData('5528790000000008', 'Test Holder', '12', '2030'));
         }
 
@@ -230,6 +231,7 @@ class FakeGateway implements ChecksHealth, Gateway, UpdatesCards
             $request->input('idempotency_key'),
             $request->has('amount') ? new Money((int) $request->input('amount'), $request->input('currency', 'TRY')) : null,
             $request->all(),
+            is_array($request->input('saved_card')) ? CardToken::fromArray($request->input('saved_card')) : null,
         );
     }
 

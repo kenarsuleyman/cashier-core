@@ -40,6 +40,13 @@ class PaymentFinalizer
             $payment = Payment::query()->lockForUpdate()->find($payment->id);
 
             if ($payment->status->isFinal()) {
+                // A later report of the same success may carry the stored card (PayTR sends it
+                // only to its webhook, which can arrive after the customer's callback).
+                if ($payment->status === PaymentStatus::Succeeded && $result->successful() && $result->savedCard && ! $payment->payment_method_id) {
+                    $this->attachSavedCard($payment, $result, $events, late: true);
+                    $payment->save();
+                }
+
                 return;
             }
 
@@ -72,10 +79,7 @@ class PaymentFinalizer
             'decline_type' => null,
         ]);
 
-        if ($result->savedCard && $payment->save_card && $payment->billable) {
-            $method = $payment->billable->registerPaymentMethod($result->savedCard);
-            $payment->payment_method_id = $method->id;
-        }
+        $this->attachSavedCard($payment, $result, $events);
 
         $payment->save();
         $events[] = new PaymentSucceeded($payment);
@@ -86,6 +90,28 @@ class PaymentFinalizer
             if ($subscription = $invoice->subscription) {
                 $this->activate($subscription, $payment->paymentMethod, $invoice, $events);
             }
+        }
+    }
+
+    /**
+     * Register the card stored during the payment, and give it to the payment's subscription
+     * when it has none yet.
+     */
+    protected function attachSavedCard(Payment $payment, ChargeResult $result, array &$events, bool $late = false): void
+    {
+        if (! $result->savedCard || ! $payment->save_card || ! $payment->billable) {
+            return;
+        }
+
+        $method = $payment->billable->registerPaymentMethod($result->savedCard);
+        $payment->payment_method_id = $method->id;
+
+        // On first success activate() links the subscription; after a late report, do it here.
+        $subscription = $late ? $payment->invoice?->subscription : null;
+
+        if ($subscription && ! $subscription->payment_method_id) {
+            $subscription->forceFill(['payment_method_id' => $method->id])->save();
+            $events[] = new SubscriptionUpdated($subscription);
         }
     }
 
