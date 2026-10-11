@@ -24,4 +24,30 @@ final readonly class CardToken
         public array $raw = [],
     ) {
     }
+
+    /**
+     * A plain array, e.g. for PendingAction::$state.
+     */
+    public function toArray(): array
+    {
+        return get_object_vars($this);
+    }
+
+    public static function fromArray(array $data): self
+    {
+        return new self(
+            gateway: (string) $data['gateway'],
+            customerReference: (string) $data['customerReference'],
+            token: (string) $data['token'],
+            brand: $data['brand'] ?? null,
+            type: $data['type'] ?? null,
+            lastFour: $data['lastFour'] ?? null,
+            expiryMonth: isset($data['expiryMonth']) ? (int) $data['expiryMonth'] : null,
+            expiryYear: isset($data['expiryYear']) ? (int) $data['expiryYear'] : null,
+            bin: $data['bin'] ?? null,
+            bankName: $data['bankName'] ?? null,
+            alias: $data['alias'] ?? null,
+            raw: $data['raw'] ?? [],
+        );
+    }
 }
