@@ -17,6 +17,8 @@ final readonly class WebhookEvent
          * (PayTR). Attached even when the callback already completed the payment.
          */
         public ?CardToken $savedCard = null,
+        /** For refund events: the gateway's refund id, when it has one. */
+        public ?string $gatewayRefundId = null,
     ) {
     }
 }

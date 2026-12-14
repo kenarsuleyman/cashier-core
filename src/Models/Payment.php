@@ -119,7 +119,20 @@ class Payment extends Model
 
     public function isRefundable(): bool
     {
-        return $this->isSucceeded() && $this->refunded_amount < $this->amount;
+        return $this->isSucceeded() && $this->refundableAmount() > 0;
+    }
+
+    /**
+     * What can still be refunded (minor units): refunds the gateway has not settled yet are already counted.
+     */
+    public function refundableAmount(): int
+    {
+        return max(0, $this->amount - $this->refunded_amount - $this->pendingRefundAmount());
+    }
+
+    public function pendingRefundAmount(): int
+    {
+        return (int) $this->refunds()->where('status', 'pending')->sum('amount');
     }
 
     /**

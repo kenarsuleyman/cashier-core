@@ -6,7 +6,6 @@ use CashierCore\Cashier;
 use CashierCore\Checkout;
 use CashierCore\Enums\DeclineType;
 use CashierCore\Enums\PaymentStatus;
-use CashierCore\Events\PaymentRefunded;
 use CashierCore\Exceptions\IncompletePayment;
 use CashierCore\Exceptions\InvalidCustomer;
 use CashierCore\Exceptions\InvalidGatewayRequest;
@@ -37,7 +36,7 @@ use Throwable;
  */
 class PaymentProcessor
 {
-    public function __construct(protected PaymentFinalizer $finalizer)
+    public function __construct(protected PaymentFinalizer $finalizer, protected RefundSettler $refunds)
     {
     }
 
@@ -195,7 +194,7 @@ class PaymentProcessor
         $payment = $this->finalizer->finalize($payment, $result);
 
         // Card verification charges (setupPaymentMethod) are refunded right away.
-        if ($payment->isSucceeded() && ($payment->metadata['cashier_setup'] ?? false) && $payment->refunded_amount === 0) {
+        if ($payment->isSucceeded() && ($payment->metadata['cashier_setup'] ?? false) && $payment->refundableAmount() === $payment->amount) {
             rescue(fn () => $this->refund($payment, reason: 'card_verification'));
         }
 
@@ -207,39 +206,42 @@ class PaymentProcessor
      */
     public function refund(Payment $payment, ?int $amount = null, ?string $reason = null): Refund
     {
-        $amount ??= $payment->amount - $payment->refunded_amount;
+        // Pending refunds count against what is left, so a payment is never refunded twice.
+        $refund = DB::transaction(function () use ($payment, $amount, $reason) {
+            $payment = Payment::query()->lockForUpdate()->find($payment->id);
+            $amount ??= $payment->refundableAmount();
 
-        if (! $payment->isSucceeded() || $amount <= 0 || $amount > $payment->amount - $payment->refunded_amount) {
-            throw new InvalidArgumentException("Payment [{$payment->id}] cannot be refunded by {$amount}.");
+            if (! $payment->isSucceeded() || $amount <= 0 || $amount > $payment->refundableAmount()) {
+                throw new InvalidArgumentException("Payment [{$payment->id}] cannot be refunded by {$amount}.");
+            }
+
+            return $payment->refunds()->create([
+                'amount' => $amount,
+                'currency' => $payment->currency,
+                'idempotency_key' => Cashier::newIdempotencyKey('rf'),
+                'status' => 'pending',
+                'reason' => $reason,
+            ]);
+        });
+
+        try {
+            $result = Cashier::gateway($payment->gateway)->refund(new RefundRequest(
+                gatewayPaymentId: (string) $payment->gateway_payment_id,
+                paymentIdempotencyKey: $payment->idempotency_key,
+                amount: new Money($refund->amount, $refund->currency),
+                idempotencyKey: $refund->idempotency_key,
+                reason: $reason,
+            ));
+        } catch (InvalidGatewayRequest $e) {
+            // Rejected before anything was refunded. Other errors leave the refund
+            // pending: its outcome is unknown until the reconciler looks it up.
+            $refund->forceFill(['status' => 'failed', 'failure_message' => $e->getMessage()])->save();
+
+            throw $e;
         }
 
-        $refund = $payment->refunds()->create([
-            'amount' => $amount,
-            'currency' => $payment->currency,
-            'idempotency_key' => Cashier::newIdempotencyKey('rf'),
-            'status' => 'pending',
-            'reason' => $reason,
-        ]);
-
-        $result = Cashier::gateway($payment->gateway)->refund(new RefundRequest(
-            gatewayPaymentId: (string) $payment->gateway_payment_id,
-            paymentIdempotencyKey: $payment->idempotency_key,
-            amount: new Money($amount, $payment->currency),
-            idempotencyKey: $refund->idempotency_key,
-            reason: $reason,
-        ));
-
-        $refund->forceFill([
-            'status' => $result->succeeded ? 'succeeded' : 'failed',
-            'gateway_refund_id' => $result->gatewayRefundId,
-            'failure_message' => $result->failureMessage,
-            'raw' => $result->raw,
-        ])->save();
-
-        if ($result->succeeded) {
-            $payment->increment('refunded_amount', $amount);
-            PaymentRefunded::dispatch($payment, $refund);
-        }
+        $refund = $this->refunds->settle($refund, $result);
+        $payment->refresh();
 
         return $refund;
     }

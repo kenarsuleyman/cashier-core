@@ -23,8 +23,8 @@ class BillCommand extends Command
         $stats = $runner->run();
 
         $this->components->info(sprintf(
-            'Advanced %d, collected %d, reconciled %d, expired %d, resumed %d, dunning finalized %d (%d errors).',
-            $stats['advanced'], $stats['collected'], $stats['reconciled'], $stats['expired'], $stats['resumed'], $stats['finalized'], $stats['errors'],
+            'Advanced %d, collected %d, reconciled %d, refunds settled %d, expired %d, resumed %d, dunning finalized %d (%d errors).',
+            $stats['advanced'], $stats['collected'], $stats['reconciled'], $stats['refunds_settled'], $stats['expired'], $stats['resumed'], $stats['finalized'], $stats['errors'],
         ));
 
         cache()->forever('cashier:last_billing_run', now()->toIso8601String());

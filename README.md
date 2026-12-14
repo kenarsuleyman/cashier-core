@@ -184,6 +184,12 @@ $payment->refund();              // the rest
 
 `charge()` throws `IncompletePayment` when the payment is declined, needs 3DS, or has an unknown outcome. In the unknown case the reconciler resolves the payment automatically.
 
+**Refunds that settle later.** Some gateways accept a refund and settle it later. Such a refund comes back with `isPending()`:
+- it already counts against `$payment->refundableAmount()`, so the same money can't be refunded twice;
+- `refunded_amount` and `PaymentRefunded` wait until the gateway confirms;
+- the gateway's refund webhook settles it, or the billing run looks it up (drivers implementing `ReconcilesRefunds`);
+- a rejected refund fires `RefundFailed` and frees the amount again.
+
 **Payment options** can be a plain array or a fluent `PaymentOptions`. An unknown array key ("sucess_url") throws, suggesting the right name, instead of being ignored:
 
 ```php
@@ -245,7 +251,7 @@ Set `CASHIER_LOGGER` to a log channel to log every gateway API call, with card d
 ## Events
 
 - **Subscriptions:** `SubscriptionCreated`, `SubscriptionUpdated`, `SubscriptionRenewed`, `SubscriptionPaymentFailed`, `SubscriptionCanceled`, `SubscriptionPaused`, `SubscriptionResumed`.
-- **Payments:** `PaymentSucceeded`, `PaymentFailed`, `PaymentActionRequired`, `PaymentRefunded`, `PaymentReconciliationStalled`.
+- **Payments:** `PaymentSucceeded`, `PaymentFailed`, `PaymentActionRequired`, `PaymentRefunded`, `RefundFailed`, `PaymentReconciliationStalled`, `RefundReconciliationStalled`.
 - **Invoices:** `InvoiceFinalized`, `InvoicePaid`.
 - **Gateway:** `ChargebackReceived`, `WebhookReceived`, `WebhookHandled`, `GatewayCalled`.
 
@@ -268,6 +274,7 @@ use CashierCore\Cashier;
 $gateway = Cashier::fake();                  // in-memory gateway
 $gateway->declineNext('insufficient_funds');
 $gateway->timeoutNext(actuallyCharged: true);
+$gateway->refundsSettleLater();             // refunds answer pending; settle with settleRefund($key)
 
 $user->newSubscription('default', 'pro-monthly')->create($user->addPaymentMethod($cardData));
 
@@ -292,8 +299,9 @@ Cashier::extend('mygateway', fn ($app, ?string $connection = null) => new MyGate
 ```
 
 - **Keep driver data in `PendingAction::$state`, not in strings.** Whatever an on-session flow needs at completion (the flow used, a card stored before 3DS…) goes in the `state` array; the engine stores it with the payment and hands it back as `PendingPaymentContext::$state` (`$context->state('savedCard.token')`).
-- **Optional interfaces:** `UpdatesCards`, `SupportsInstallments`, `ChecksHealth` (for `cashier:doctor`). Dispatch `GatewayCalled` from your HTTP client, with card data masked.
+- **Optional interfaces:** `UpdatesCards`, `SupportsInstallments`, `ChecksHealth` (for `cashier:doctor`), `ReconcilesRefunds` (for gateways whose refunds settle later). Dispatch `GatewayCalled` from your HTTP client, with card data masked.
 
 - **Report outcomes, don't throw.** Declines and timeouts are returned as `ChargeResult` (`failed` with a `DeclineType`, `requiresAction`, `unknown`), never thrown.
 - **`findPayment()` must find a payment by the idempotency key.**
+- **Refunds a gateway settles later** return `RefundResult::pending()`. Report the outcome from `parseWebhook()` as `WebhookType::Refunded` / `RefundFailed`, and implement `ReconcilesRefunds::findRefund()`. A lookup gets `RefundLookup::$settledAmount`, the refunds of the payment settled before this one, for gateways that only report a refunded total.
 - **Run the shared invariants.** Use `CashierCore\Testing\FakeGateway` as the reference for the contract's semantics.

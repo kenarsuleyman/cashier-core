@@ -26,17 +26,19 @@ class BillingRunner
         protected InvoiceBuilder $invoices,
         protected PaymentProcessor $payments,
         protected Reconciler $reconciler,
+        protected RefundSettler $refunds,
     ) {
     }
 
     /**
-     * @return array{advanced: int, collected: int, reconciled: int, expired: int, resumed: int, finalized: int, errors: int}
+     * @return array{advanced: int, collected: int, reconciled: int, refunds_settled: int, expired: int, resumed: int, finalized: int, errors: int}
      */
     public function run(): array
     {
-        $stats = ['advanced' => 0, 'collected' => 0, 'reconciled' => 0, 'expired' => 0, 'resumed' => 0, 'finalized' => 0, 'errors' => 0];
+        $stats = ['advanced' => 0, 'collected' => 0, 'reconciled' => 0, 'refunds_settled' => 0, 'expired' => 0, 'resumed' => 0, 'finalized' => 0, 'errors' => 0];
 
         $stats['reconciled'] = $this->reconciler->run();
+        $stats['refunds_settled'] = $this->refunds->reconcile();
         $this->housekeeping($stats);
         $this->advance($stats);
         $this->collect($stats);

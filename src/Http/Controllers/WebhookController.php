@@ -3,6 +3,7 @@
 namespace CashierCore\Http\Controllers;
 
 use CashierCore\Billing\PaymentFinalizer;
+use CashierCore\Billing\RefundSettler;
 use CashierCore\Cashier;
 use CashierCore\Enums\DeclineType;
 use CashierCore\Enums\WebhookType;
@@ -23,7 +24,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class WebhookController extends Controller
 {
-    public function __invoke(Request $request, string $gateway, PaymentFinalizer $finalizer): Response
+    public function __invoke(Request $request, string $gateway, PaymentFinalizer $finalizer, RefundSettler $refunds): Response
     {
         try {
             $event = Cashier::gateway($gateway)->parseWebhook($request);
@@ -42,6 +43,7 @@ class WebhookController extends Controller
             WebhookType::PaymentFailed => $payment && $finalizer->finalize($payment, ChargeResult::failed(
                 $payment->idempotency_key, 'webhook_failure', null, DeclineType::Soft, $event->gatewayPaymentId, $event->raw,
             )),
+            WebhookType::Refunded, WebhookType::RefundFailed => $payment && $refunds->fromWebhook($payment, $event),
             WebhookType::Chargeback => ChargebackReceived::dispatch($gateway, $event, $payment),
             default => null,
         };

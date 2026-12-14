@@ -4,6 +4,7 @@ namespace CashierCore\Testing;
 
 use CashierCore\Contracts\ChecksHealth;
 use CashierCore\Contracts\Gateway;
+use CashierCore\Contracts\ReconcilesRefunds;
 use CashierCore\Contracts\UpdatesCards;
 use CashierCore\Enums\ChargeStatus;
 use CashierCore\Enums\DeclineType;
@@ -21,6 +22,7 @@ use CashierCore\Gateway\Data\OnSessionChargeRequest;
 use CashierCore\Gateway\Data\PaymentLookup;
 use CashierCore\Gateway\Data\PendingAction;
 use CashierCore\Gateway\Data\PendingPaymentContext;
+use CashierCore\Gateway\Data\RefundLookup;
 use CashierCore\Gateway\Data\RefundRequest;
 use CashierCore\Gateway\Data\RefundResult;
 use CashierCore\Gateway\Data\WebhookEvent;
@@ -34,8 +36,9 @@ use PHPUnit\Framework\Assert;
  *   $fake->declineNext('insufficient_funds');
  *   $fake->timeoutNext(actuallyCharged: true);
  *   $fake->assertCharged(19900);
+ *   $fake->refundsSettleLater(); ... $fake->settleRefund($refund->idempotency_key);
  */
-class FakeGateway implements ChecksHealth, Gateway, UpdatesCards
+class FakeGateway implements ChecksHealth, Gateway, ReconcilesRefunds, UpdatesCards
 {
     /** @var array<string, CardToken> */
     public array $cards = [];
@@ -48,6 +51,11 @@ class FakeGateway implements ChecksHealth, Gateway, UpdatesCards
 
     /** @var list<RefundRequest> */
     public array $refunds = [];
+
+    /** @var array<string, RefundResult> the "gateway's" refund states, by refund idempotency key */
+    public array $refundLedger = [];
+
+    protected bool $refundsSettleLater = false;
 
     /** @var list<OnSessionChargeRequest> */
     public array $onSessionRequests = [];
@@ -107,6 +115,28 @@ class FakeGateway implements ChecksHealth, Gateway, UpdatesCards
 
             return ChargeResult::unknown($request->idempotencyKey, 'Gateway timeout');
         };
+
+        return $this;
+    }
+
+    /**
+     * Refunds answer pending from now on, as with gateways that settle refunds later.
+     * Settle them at the "gateway" with settleRefund(); the reconciler then finds them.
+     */
+    public function refundsSettleLater(bool $later = true): static
+    {
+        $this->refundsSettleLater = $later;
+
+        return $this;
+    }
+
+    public function settleRefund(string $idempotencyKey, bool $succeeded = true): static
+    {
+        $pending = $this->refundLedger[$idempotencyKey];
+
+        $this->refundLedger[$idempotencyKey] = $succeeded
+            ? RefundResult::succeeded($pending->amount, $pending->gatewayRefundId)
+            : RefundResult::failed($pending->amount, 'refund_rejected', 'Rejected by the bank', $pending->gatewayRefundId);
 
         return $this;
     }
@@ -207,7 +237,16 @@ class FakeGateway implements ChecksHealth, Gateway, UpdatesCards
     {
         $this->refunds[] = $request;
 
-        return new RefundResult(true, $request->amount, 'rf_'.Str::random(8));
+        $id = 'rf_'.Str::random(8);
+
+        return $this->refundLedger[$request->idempotencyKey] = $this->refundsSettleLater
+            ? RefundResult::pending($request->amount, $id)
+            : RefundResult::succeeded($request->amount, $id);
+    }
+
+    public function findRefund(RefundLookup $lookup): ?RefundResult
+    {
+        return $this->refundLedger[$lookup->idempotencyKey] ?? null;
     }
 
     public function findPayment(PaymentLookup $lookup): ?ChargeResult
@@ -232,6 +271,7 @@ class FakeGateway implements ChecksHealth, Gateway, UpdatesCards
             $request->has('amount') ? new Money((int) $request->input('amount'), $request->input('currency', 'TRY')) : null,
             $request->all(),
             is_array($request->input('saved_card')) ? CardToken::fromArray($request->input('saved_card')) : null,
+            $request->input('gateway_refund_id'),
         );
     }
 

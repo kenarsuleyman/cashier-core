@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 /**
  * @property int $amount
  * @property string $currency
- * @property string $status succeeded|failed
+ * @property string $status pending|succeeded|failed (pending: not answered yet, or accepted and settled later)
  */
 class Refund extends Model
 {
@@ -33,5 +33,15 @@ class Refund extends Model
     public function isSucceeded(): bool
     {
         return $this->status === 'succeeded';
+    }
+
+    public function isPending(): bool
+    {
+        return $this->status === 'pending';
+    }
+
+    public function isFailed(): bool
+    {
+        return $this->status === 'failed';
     }
 }
