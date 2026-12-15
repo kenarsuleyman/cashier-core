@@ -16,10 +16,14 @@ use Throwable;
 /**
  * Resolves charges whose outcome is unknown (timeouts, 5xx) by looking them up
  * at the gateway with their idempotency key. Nothing is retried before that.
+ * Also finds payments the customer completed without the result reaching us.
  */
 class Reconciler
 {
-    public function __construct(protected PaymentFinalizer $finalizer)
+    /** Minutes before a payment that waits for the customer is looked up the first time. */
+    protected const UNFINISHED_AFTER_MINUTES = 10;
+
+    public function __construct(protected PaymentFinalizer $finalizer, protected PaymentProcessor $processor)
     {
     }
 
@@ -41,7 +45,40 @@ class Reconciler
                 }
             });
 
-        return $resolved;
+        return $resolved + $this->settleUnfinished();
+    }
+
+    /**
+     * Find payments the customer made on the bank's page without the callback or webhook reaching us.
+     *
+     * @return int number of payments found paid
+     */
+    public function settleUnfinished(): int
+    {
+        $settled = 0;
+        $now = Carbon::now();
+
+        Payment::query()
+            ->where('status', PaymentStatus::RequiresAction)
+            ->where('created_at', '>=', $now->copy()->subHours((int) config('cashier.reconcile_unfinished_for_hours', 24)))
+            ->where('updated_at', '<=', $now->copy()->subMinutes(self::UNFINISHED_AFTER_MINUTES))
+            ->eachById(function (Payment $payment) use (&$settled, $now) {
+                // Wait as long again as the payment was old at the last lookup: 10, 20, 40, 80... minutes.
+                if ($payment->updated_at->diffInSeconds($now) < $payment->created_at->diffInSeconds($payment->updated_at)) {
+                    return;
+                }
+
+                // Before the call, so that a gateway that is down is not called on every run.
+                $payment->touch();
+
+                try {
+                    $settled += (int) $this->processor->settleIfPaid($payment);
+                } catch (Throwable $e) {
+                    report($e);
+                }
+            });
+
+        return $settled;
     }
 
     public function reconcile(Payment $payment): bool

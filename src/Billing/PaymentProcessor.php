@@ -224,21 +224,38 @@ class PaymentProcessor
 
         foreach ($attempts->where('status', PaymentStatus::RequiresAction) as $payment) {
             try {
-                $result = Cashier::gateway($payment->gateway)->findPayment(
-                    PaymentLookup::byIdempotencyKey($payment->idempotency_key, $payment->money()),
-                );
+                if ($this->settleIfPaid($payment)) {
+                    return $payment->refresh();
+                }
             } catch (Throwable $e) {
                 report($e);
 
                 return $payment;
             }
-
-            if ($result?->successful()) {
-                return $this->finalizer->finalize($payment, $result);
-            }
         }
 
         return null;
+    }
+
+    /**
+     * Look up a payment that waits for the customer, and finalize it if it was paid.
+     *
+     * Any other answer is ignored: the customer may still be on the bank's page, which
+     * some gateways report as failed (iyzico: INIT_THREEDS).
+     */
+    public function settleIfPaid(Payment $payment): bool
+    {
+        $result = Cashier::gateway($payment->gateway)->findPayment(
+            PaymentLookup::byIdempotencyKey($payment->idempotency_key, $payment->money()),
+        );
+
+        if (! $result?->successful()) {
+            return false;
+        }
+
+        $this->refundVerification($this->finalizer->finalize($payment, $result));
+
+        return true;
     }
 
     /**
@@ -267,12 +284,19 @@ class PaymentProcessor
 
         $payment = $this->finalizer->finalize($payment, $result);
 
-        // Card verification charges (setupPaymentMethod) are refunded right away.
+        $this->refundVerification($payment);
+
+        return $payment->refresh();
+    }
+
+    /**
+     * Card verification charges (setupPaymentMethod) are refunded right away.
+     */
+    protected function refundVerification(Payment $payment): void
+    {
         if ($payment->isSucceeded() && ($payment->metadata['cashier_setup'] ?? false) && $payment->refundableAmount() === $payment->amount) {
             rescue(fn () => $this->refund($payment, reason: 'card_verification'));
         }
-
-        return $payment->refresh();
     }
 
     /**

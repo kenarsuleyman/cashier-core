@@ -99,6 +99,15 @@ return [
     'reconcile_not_found_after_minutes' => 15,
 
     /*
+    | A customer can pay on the bank's page without the result reaching us (the
+    | browser was closed, the server was down). Payments still waiting for the
+    | customer are therefore looked up too: first after 10 minutes, then at
+    | doubling intervals, for this many hours. 0 turns it off.
+    */
+
+    'reconcile_unfinished_for_hours' => 24,
+
+    /*
     |--------------------------------------------------------------------------
     | Invoices
     |--------------------------------------------------------------------------
