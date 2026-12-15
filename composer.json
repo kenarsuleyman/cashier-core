@@ -1,8 +1,13 @@
 {
-    "name": "cashier-core/cashier-core",
+    "name": "kenarsuleyman/cashier-core",
     "description": "Gateway-agnostic subscription billing engine for Laravel, with a Laravel Cashier-style API.",
     "keywords": ["laravel", "billing", "subscriptions", "cashier", "proration", "dunning"],
     "license": "MIT",
+    "authors": [
+        {
+            "name": "Suleyman Kenar"
+        }
+    ],
     "type": "library",
     "require": {
         "php": "^8.3",
@@ -37,6 +42,9 @@
         }
     },
     "extra": {
+        "branch-alias": {
+            "dev-main": "0.1.x-dev"
+        },
         "laravel": {
             "providers": [
                 "CashierCore\\CashierServiceProvider"

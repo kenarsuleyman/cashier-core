@@ -2,23 +2,25 @@
 
 A **gateway-agnostic subscription billing engine for Laravel** with a [Laravel Cashier](https://laravel.com/docs/billing)-style API. It is built for payment gateways that have no usable subscription product, such as the Turkish gateways iyzico and Sipay.
 
-- **Gateway drivers** store cards and charge them: [`cashier-iyzico`](../cashier-iyzico) and [`cashier-sipay`](../cashier-sipay).
+- **Gateway drivers** store cards and charge them: [`cashier-iyzico`](https://github.com/kenarsuleyman/cashier-iyzico), [`cashier-sipay`](https://github.com/kenarsuleyman/cashier-sipay), [`cashier-garanti`](https://github.com/kenarsuleyman/cashier-garanti) and [`cashier-qnbpay`](https://github.com/kenarsuleyman/cashier-qnbpay).
 - **The engine** does everything else locally: subscriptions with trials, anchors, multiple prices and quantities; Stripe-style **proration**; grace-period cancel and resume; pause; **dunning** with retries; **invoices and receipts** (PDF); coupons; customer balance; webhooks.
 - **Safe by design.** Every charge is written to a ledger *before* the gateway is called. A charge whose outcome is unknown (timeout, 5xx) is looked up, never re-sent. Each billing period can only be invoiced once.
 
 Requires PHP 8.3+ and Laravel 12 or 13.
 
+Version 0.x: the API may still change between minor versions.
+
 ## Installation
 
 ```bash
-composer require cashier-core/cashier-core cashier-iyzico/cashier-iyzico   # or cashier-sipay/cashier-sipay
+composer require kenarsuleyman/cashier-core kenarsuleyman/cashier-iyzico   # or cashier-sipay, cashier-garanti, cashier-qnbpay
 php artisan vendor:publish --tag=cashier-migrations
 php artisan vendor:publish --tag=cashier-config      # config/cashier.php and config/cashier-prices.php
 php artisan migrate
 ```
 
 ```dotenv
-CASHIER_GATEWAY=iyzico          # or sipay
+CASHIER_GATEWAY=iyzico          # or sipay, garanti, qnbpay
 CASHIER_CURRENCY=TRY
 CASHIER_TIMEZONE=Europe/Istanbul
 ```
@@ -305,3 +307,7 @@ Cashier::extend('mygateway', fn ($app, ?string $connection = null) => new MyGate
 - **`findPayment()` must find a payment by the idempotency key.**
 - **Refunds a gateway settles later** return `RefundResult::pending()`. Report the outcome from `parseWebhook()` as `WebhookType::Refunded` / `RefundFailed`, and implement `ReconcilesRefunds::findRefund()`. A lookup gets `RefundLookup::$settledAmount`, the refunds of the payment settled before this one, for gateways that only report a refunded total.
 - **Run the shared invariants.** Use `CashierCore\Testing\FakeGateway` as the reference for the contract's semantics.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
