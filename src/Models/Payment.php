@@ -29,7 +29,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $failure_code
  * @property string|null $failure_message
  * @property string|null $gateway_reference
- * @property array|null $gateway_state driver-private state of an on-session payment, plus the engine's installment count
+ * @property array|null $gateway_state driver-private state of an on-session payment, plus the engine's own keys (ENGINE_STATE)
  * @property \Illuminate\Support\Carbon|null $paid_at
  */
 class Payment extends Model
@@ -40,8 +40,14 @@ class Payment extends Model
 
     protected $guarded = [];
 
-    /** Key of the installment count in gateway_state. It belongs to the engine: drivers don't see it. */
+    /** Keys in gateway_state that belong to the engine: drivers don't see them. */
     public const STATE_INSTALLMENTS = '_installments';
+
+    public const STATE_RETRY_OF = '_retry_of';
+
+    public const STATE_RETRIES = '_retries';
+
+    public const ENGINE_STATE = [self::STATE_INSTALLMENTS, self::STATE_RETRY_OF, self::STATE_RETRIES];
 
     protected $casts = [
         'status' => PaymentStatus::class,
@@ -144,6 +150,28 @@ class Payment extends Model
     public function installments(): int
     {
         return max(1, (int) ($this->gateway_state[self::STATE_INSTALLMENTS] ?? 1));
+    }
+
+    /**
+     * All attempts to pay the same thing: the original payment and those started from its pay link.
+     *
+     * @return \Illuminate\Database\Eloquent\Collection<int, static>
+     */
+    public function attempts()
+    {
+        $original = $this->originalAttempt();
+
+        return static::query()
+            ->whereKey([$original->id, $this->id, ...($original->gateway_state[self::STATE_RETRIES] ?? [])])
+            ->orderBy('id')
+            ->get();
+    }
+
+    public function originalAttempt(): static
+    {
+        $id = $this->gateway_state[self::STATE_RETRY_OF] ?? null;
+
+        return ($id ? static::query()->find($id) : null) ?? $this;
     }
 
     /**

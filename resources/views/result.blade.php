@@ -18,6 +18,9 @@
         @elseif (isset($invoice) && $invoice->isPaid())
             <h1 class="ok">{{ __('Invoice paid') }}</h1>
             <p>{{ $invoice->number }} · {{ $invoice->total() }}</p>
+        @elseif ($checking ?? false)
+            <h1>{{ __('Payment is being checked') }}</h1>
+            <p>{{ __('We are confirming this payment with the bank. Please do not pay again; open this page again in a few minutes.') }}</p>
         @else
             <h1 class="fail">{{ __('Payment not completed') }}</h1>
             @if ($payment?->failure_message)

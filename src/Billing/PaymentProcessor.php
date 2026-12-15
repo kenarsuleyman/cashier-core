@@ -16,6 +16,7 @@ use CashierCore\Gateway\Data\ChargeResult;
 use CashierCore\Gateway\Data\LineItem;
 use CashierCore\Gateway\Data\Money;
 use CashierCore\Gateway\Data\OnSessionChargeRequest;
+use CashierCore\Gateway\Data\PaymentLookup;
 use CashierCore\Gateway\Data\PendingPaymentContext;
 use CashierCore\Gateway\Data\RefundRequest;
 use CashierCore\Models\Invoice;
@@ -173,6 +174,74 @@ class PaymentProcessor
     }
 
     /**
+     * Start a new on-session attempt for an unpaid one-off payment (its pay link).
+     * Check blockingAttempt() first.
+     */
+    public function retryOnSession(Payment $payment): Checkout
+    {
+        $checkout = $this->beginOnSession($payment->billable, $payment->money(), $payment->paymentMethod, [
+            'gateway' => $payment->gateway,
+            'success_url' => $payment->success_url,
+            'cancel_url' => $payment->cancel_url,
+            'description' => $payment->description,
+            'save_card' => $payment->save_card,
+            'installments' => $payment->installments(),
+            'metadata' => $payment->metadata,
+        ]);
+
+        // Linked before the customer sees the page, so that no attempt can be paid unnoticed.
+        DB::transaction(function () use ($payment, $checkout) {
+            $original = Payment::query()->lockForUpdate()->find($payment->originalAttempt()->id);
+            $attempt = $checkout->payment;
+
+            $attempt->forceFill(['gateway_state' => ($attempt->gateway_state ?? []) + [Payment::STATE_RETRY_OF => $original->id]])->save();
+            $original->forceFill(['gateway_state' => array_merge($original->gateway_state ?? [], [
+                Payment::STATE_RETRIES => [...($original->gateway_state[Payment::STATE_RETRIES] ?? []), $attempt->id],
+            ])])->save();
+        });
+
+        return $checkout;
+    }
+
+    /**
+     * The attempt that forbids starting another one: it was paid, or its outcome is not known yet.
+     *
+     * An attempt still waiting for the customer is looked up at the gateway first, because it may
+     * have been paid without its callback reaching us. If it was not paid, the customer may try again.
+     *
+     * @param  iterable<Payment>  $attempts
+     */
+    public function blockingAttempt(iterable $attempts): ?Payment
+    {
+        $attempts = collect($attempts);
+
+        $blocking = $attempts->first(fn (Payment $payment) => $payment->isSucceeded())
+            ?? $attempts->first(fn (Payment $payment) => in_array($payment->status, [PaymentStatus::Processing, PaymentStatus::Pending], true));
+
+        if ($blocking) {
+            return $blocking;
+        }
+
+        foreach ($attempts->where('status', PaymentStatus::RequiresAction) as $payment) {
+            try {
+                $result = Cashier::gateway($payment->gateway)->findPayment(
+                    PaymentLookup::byIdempotencyKey($payment->idempotency_key, $payment->money()),
+                );
+            } catch (Throwable $e) {
+                report($e);
+
+                return $payment;
+            }
+
+            if ($result?->successful()) {
+                return $this->finalizer->finalize($payment, $result);
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Complete an on-session payment from the gateway callback.
      */
     public function completeOnSession(Payment $payment, Request $request): Payment
@@ -190,7 +259,7 @@ class PaymentProcessor
                 customer: $payment->customerProfile(),
                 saveCard: $payment->save_card,
                 metadata: $payment->metadata ?? [],
-                state: Arr::except($payment->gateway_state ?? [], Payment::STATE_INSTALLMENTS),
+                state: Arr::except($payment->gateway_state ?? [], Payment::ENGINE_STATE),
             ));
         } catch (InvalidSignature $e) {
             $result = ChargeResult::failed($payment->idempotency_key, 'invalid_signature', $e->getMessage(), DeclineType::Hard);

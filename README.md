@@ -199,6 +199,8 @@ Prefer `pay()` when the customer is there: with 3D Secure, liability for fraud c
 
 `charge()` throws `IncompletePayment` when the payment is declined, needs 3DS, or has an unknown outcome. In the unknown case the reconciler resolves the payment automatically.
 
+**Pay links.** When `$e->requiresAction()` is true, send the customer to `$e->payment->payUrl()`, a signed link (valid 7 days) that runs 3D Secure. It is safe to open more than once: if an earlier attempt was paid, or its outcome is still unknown, the link shows that instead of starting another payment.
+
 **Refunds that settle later.** Some gateways accept a refund and settle it later. Such a refund comes back with `isPending()`:
 - it already counts against `$payment->refundableAmount()`, so the same money can't be refunded twice;
 - `refunded_amount` and `PaymentRefunded` wait until the gateway confirms;

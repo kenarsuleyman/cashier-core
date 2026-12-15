@@ -13,6 +13,9 @@ use Illuminate\Support\Facades\View;
 /**
  * Signed pay pages: the customer completes an invoice or payment that needs 3DS,
  * or pays an invoice the billing run could not collect.
+ *
+ * A link can be opened many times: it never starts a payment while an earlier attempt
+ * was paid or may have been.
  */
 class InvoicePaymentController extends Controller
 {
@@ -20,6 +23,10 @@ class InvoicePaymentController extends Controller
     {
         if (! $invoice->isOpen() || $invoice->amount_due <= 0) {
             return response(View::make('cashier::result', ['invoice' => $invoice, 'payment' => $invoice->payments()->first()]));
+        }
+
+        if ($blocking = $processor->blockingAttempt($invoice->payments()->get())) {
+            return $this->blocked($blocking);
         }
 
         $method = $invoice->subscription?->chargeablePaymentMethod() ?? $invoice->billable->defaultPaymentMethod();
@@ -46,23 +53,22 @@ class InvoicePaymentController extends Controller
             ]));
         }
 
-        if ($payment->isSucceeded() || $payment->invoice) {
-            return response(View::make('cashier::result', ['payment' => $payment]));
+        if ($payment->invoice) {
+            return response(View::make('cashier::result', ['invoice' => $payment->invoice, 'payment' => $payment]));
         }
 
-        // Start a new attempt for an unpaid one-off payment.
-        return $processor->beginOnSession(
-            $payment->billable,
-            $payment->money(),
-            $payment->paymentMethod,
-            [
-                'success_url' => $payment->success_url,
-                'cancel_url' => $payment->cancel_url,
-                'description' => $payment->description,
-                'save_card' => $payment->save_card,
-                'installments' => $payment->installments(),
-                'metadata' => $payment->metadata ?? [],
-            ],
-        );
+        if ($blocking = $processor->blockingAttempt($payment->attempts())) {
+            return $this->blocked($blocking);
+        }
+
+        return $processor->retryOnSession($payment);
+    }
+
+    /**
+     * No new attempt: the payment was made, or is still being looked up.
+     */
+    protected function blocked(Payment $payment)
+    {
+        return response(View::make('cashier::result', ['payment' => $payment, 'checking' => ! $payment->status->isFinal()]));
     }
 }
