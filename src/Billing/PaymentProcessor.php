@@ -24,6 +24,7 @@ use CashierCore\Models\PaymentMethod;
 use CashierCore\Models\Refund;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Throwable;
@@ -105,6 +106,7 @@ class PaymentProcessor
             'status' => PaymentStatus::Processing,
             'description' => $options['description'] ?? __('Payment'),
             'metadata' => $options['metadata'] ?? null,
+            'gateway_state' => $this->initialState($options),
         ]);
 
         $items = $options['items'] ?? [new LineItem('charge', $payment->description, $amount, category: $options['category'] ?? 'General')];
@@ -144,6 +146,7 @@ class PaymentProcessor
             'success_url' => $options['success_url'] ?? null,
             'cancel_url' => $options['cancel_url'] ?? null,
             'metadata' => $options['metadata'] ?? null,
+            'gateway_state' => $this->initialState($options),
         ]);
 
         $items = $invoice
@@ -164,7 +167,7 @@ class PaymentProcessor
             metadata: $options['metadata'] ?? [],
         ));
 
-        $payment->forceFill(['gateway_reference' => $action->gatewayReference, 'gateway_state' => $action->state ?: null])->save();
+        $payment->forceFill(['gateway_reference' => $action->gatewayReference, 'gateway_state' => ($action->state + ($payment->gateway_state ?? [])) ?: null])->save();
 
         return new Checkout($payment, $action);
     }
@@ -187,7 +190,7 @@ class PaymentProcessor
                 customer: $payment->customerProfile(),
                 saveCard: $payment->save_card,
                 metadata: $payment->metadata ?? [],
-                state: $payment->gateway_state ?? [],
+                state: Arr::except($payment->gateway_state ?? [], Payment::STATE_INSTALLMENTS),
             ));
         } catch (InvalidSignature $e) {
             $result = ChargeResult::failed($payment->idempotency_key, 'invalid_signature', $e->getMessage(), DeclineType::Hard);
@@ -289,6 +292,16 @@ class PaymentProcessor
             'currency' => $amount->currency,
             'customer_snapshot' => $billable->cashierCustomerProfile($gateway)->toArray(),
         ], $attributes));
+    }
+
+    /**
+     * Installments are kept with the payment, so that the pay page can start a new attempt with the same plan.
+     */
+    protected function initialState(array $options): ?array
+    {
+        $installments = (int) ($options['installments'] ?? 1);
+
+        return $installments > 1 ? [Payment::STATE_INSTALLMENTS => $installments] : null;
     }
 
     protected function invoiceDescription(Invoice $invoice): string

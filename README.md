@@ -186,6 +186,17 @@ $user->refund($payment, 1000);   // partial
 $payment->refund();              // the rest
 ```
 
+**`charge()` or `pay()`?**
+
+| | `charge()` | `pay()` |
+|---|---|---|
+| Customer | Not involved: no page, no 3D Secure | Present: confirms on the bank's 3D Secure page or pays on the hosted page |
+| Card | A stored card | A new card, a stored card, or none (hosted page) |
+| Returns | The finished `Payment`, or throws | A `Checkout` to return from the controller; the result comes later |
+| Typical use | Usage fees, pre-orders, one-click add-ons | A shop checkout |
+
+Prefer `pay()` when the customer is there: with 3D Secure, liability for fraud chargebacks usually moves to the card's bank.
+
 `charge()` throws `IncompletePayment` when the payment is declined, needs 3DS, or has an unknown outcome. In the unknown case the reconciler resolves the payment automatically.
 
 **Refunds that settle later.** Some gateways accept a refund and settle it later. Such a refund comes back with `isPending()`:
@@ -246,7 +257,7 @@ Event::listen(function (PaymentSucceeded $event) {
 - **Basket lines** must be positive and add up to the amount. The `LineItem` amount is the line total, not the unit price. Spread discounts over the lines.
 - **A customer sent to `cancel_url` may still have paid.** If the gateway has not decided yet, the payment stays open and `PaymentSucceeded` can follow later. Check the payment's status before you release the stock.
 - **Returning customers** can pay with a stored card: `->paymentMethod($method)` with 3D Secure, or `$user->charge($amount, $method, [...])` without it. Add `->saveCard()` to keep a new card.
-- **Installments** (taksit): the amount is charged as given, so add any installment surcharge to the amount and the lines yourself. Drivers list the options for a card with `installmentOptions()`. If a `charge()` needs 3D Secure, the pay page it links to charges the amount in one payment; use `pay()` to keep the installments.
+- **Installments** (taksit): the amount is charged as given, so add any installment surcharge to the amount and the lines yourself. Drivers list the options for a card with `installmentOptions()`. If a `charge()` needs 3D Secure, the pay page it links to keeps the installments. They apply to card payments; on a hosted page it depends on the gateway.
 - **Refunds:** `$user->refund($payment, 5000)` for a part, `$payment->refund()` for the rest.
 - **There is no guest checkout.** Laravel Cashier's `Checkout::guest()` has no counterpart here: every payment belongs to a saved model with the `Billable` trait, so create a customer record for guests.
 

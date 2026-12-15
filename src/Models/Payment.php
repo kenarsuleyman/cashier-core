@@ -29,7 +29,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $failure_code
  * @property string|null $failure_message
  * @property string|null $gateway_reference
- * @property array|null $gateway_state driver-private state of an on-session payment
+ * @property array|null $gateway_state driver-private state of an on-session payment, plus the engine's installment count
  * @property \Illuminate\Support\Carbon|null $paid_at
  */
 class Payment extends Model
@@ -39,6 +39,9 @@ class Payment extends Model
     protected $table = 'cashier_payments';
 
     protected $guarded = [];
+
+    /** Key of the installment count in gateway_state. It belongs to the engine: drivers don't see it. */
+    public const STATE_INSTALLMENTS = '_installments';
 
     protected $casts = [
         'status' => PaymentStatus::class,
@@ -133,6 +136,14 @@ class Payment extends Model
     public function pendingRefundAmount(): int
     {
         return (int) $this->refunds()->where('status', 'pending')->sum('amount');
+    }
+
+    /**
+     * The number of installments asked for (1 = a single payment).
+     */
+    public function installments(): int
+    {
+        return max(1, (int) ($this->gateway_state[self::STATE_INSTALLMENTS] ?? 1));
     }
 
     /**

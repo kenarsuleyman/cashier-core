@@ -131,6 +131,47 @@ class PaymentsTest extends TestCase
         }
     }
 
+    public function test_the_pay_page_keeps_the_installments_of_a_charge_that_needs_3ds(): void
+    {
+        $user = $this->customerWithCard();
+        $this->gateway->requireActionNext();
+
+        try {
+            $user->charge(90000, options: ['installments' => 3, 'metadata' => ['order_id' => 42]]);
+            $this->fail('Expected an exception.');
+        } catch (IncompletePayment $e) {
+            $this->get($e->payment->payUrl())->assertRedirect();
+        }
+
+        $this->assertSame(3, $this->gateway->onSessionRequests[0]->installments);
+
+        // A failed attempt on the pay page keeps them too.
+        $retry = $user->payments()->where('off_session', false)->first();
+        $this->assertSame(['order_id' => 42], $retry->metadata);
+        $this->post(route('cashier.callback', ['fake', $retry->id]), ['status' => 'fail']);
+        $this->get($retry->payUrl())->assertRedirect();
+
+        $this->assertSame(3, $this->gateway->onSessionRequests[1]->installments);
+    }
+
+    public function test_single_payments_store_no_installments(): void
+    {
+        $payment = $this->customerWithCard()->charge(4950, options: ['metadata' => ['order_id' => 42]]);
+
+        $this->assertSame(1, $payment->installments());
+        $this->assertNull($payment->gateway_state);
+    }
+
+    public function test_driver_state_and_installments_are_kept_apart(): void
+    {
+        $payment = $this->createCustomer()->pay(90000, ['installments' => 3, 'success_url' => 'https://shop.test/thanks'])->payment();
+
+        $this->post(route('cashier.callback', ['fake', $payment->id]), ['status' => 'success']);
+
+        $this->assertSame(3, $payment->fresh()->installments());
+        $this->assertNull($this->gateway->completedContexts[0]->state(Payment::STATE_INSTALLMENTS));
+    }
+
     public function test_charging_without_a_card_is_rejected(): void
     {
         $this->expectException(InvalidCustomer::class);

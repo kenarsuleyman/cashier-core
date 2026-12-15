@@ -60,6 +60,7 @@ class InvoicePaymentController extends Controller
                 'cancel_url' => $payment->cancel_url,
                 'description' => $payment->description,
                 'save_card' => $payment->save_card,
+                'installments' => $payment->installments(),
                 'metadata' => $payment->metadata ?? [],
             ],
         );
