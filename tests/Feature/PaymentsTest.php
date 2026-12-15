@@ -8,6 +8,8 @@ use CashierCore\Events\PaymentRefunded;
 use CashierCore\Events\PaymentSucceeded;
 use CashierCore\Exceptions\IncompletePayment;
 use CashierCore\Exceptions\InvalidCustomer;
+use CashierCore\Gateway\Data\LineItem;
+use CashierCore\Gateway\Data\Money;
 use CashierCore\Models\Payment;
 use CashierCore\Tests\TestCase;
 use Illuminate\Support\Facades\Event;
@@ -71,6 +73,48 @@ class PaymentsTest extends TestCase
             $this->assertSame('10051', $e->payment->failure_code);
             $this->assertFalse($e->requiresAction());
         }
+    }
+
+    public function test_one_off_charge_passes_installments_to_the_gateway(): void
+    {
+        $user = $this->customerWithCard();
+
+        $user->charge(90000, options: ['installments' => 3]);
+        $user->charge(4950);
+
+        $this->assertSame(3, $this->gateway->chargeRequests[0]->installments);
+        $this->assertSame(1, $this->gateway->chargeRequests[1]->installments);
+    }
+
+    public function test_shop_order_is_paid_without_a_subscription(): void
+    {
+        $paid = [];
+        Event::listen(PaymentSucceeded::class, function (PaymentSucceeded $event) use (&$paid) {
+            $paid[] = $event->payment->metadata['order_id'] ?? null;
+        });
+
+        $payment = $this->createCustomer()->pay(94900, [
+            'items' => [
+                new LineItem('sku-1', 'Running shoes', Money::of(89900, 'TRY'), category: 'Shoes', physical: true),
+                new LineItem('shipping', 'Shipping', Money::of(5000, 'TRY'), category: 'Shipping'),
+            ],
+            'installments' => 3,
+            'metadata' => ['order_id' => 42],
+            'success_url' => 'https://shop.test/thanks',
+        ])->payment();
+
+        $request = $this->gateway->onSessionRequests[0];
+        $this->assertSame(3, $request->installments);
+        $this->assertSame(['Running shoes', 'Shipping'], array_map(fn ($item) => $item->name, $request->items));
+        $this->assertFalse($request->recurring);
+        $this->assertFalse($payment->save_card);
+
+        // The callback may arrive twice; the order is paid once.
+        $this->post(route('cashier.callback', ['fake', $payment->id]), ['status' => 'success']);
+        $this->post(route('cashier.callback', ['fake', $payment->id]), ['status' => 'success']);
+
+        $this->assertSame([42], $paid);
+        $this->assertNull($payment->fresh()->subscription_id);
     }
 
     public function test_charge_requiring_3ds_asks_for_action(): void

@@ -109,7 +109,9 @@ class PaymentProcessor
 
         $items = $options['items'] ?? [new LineItem('charge', $payment->description, $amount, category: $options['category'] ?? 'General')];
 
-        $payment = $this->finalizer->finalize($payment, $this->sendCharge($payment, $paymentMethod, $items, recurring: false));
+        $payment = $this->finalizer->finalize($payment, $this->sendCharge(
+            $payment, $paymentMethod, $items, recurring: false, installments: (int) ($options['installments'] ?? 1),
+        ));
 
         $this->throwUnlessSucceeded($payment);
 
@@ -246,7 +248,7 @@ class PaymentProcessor
         return $refund;
     }
 
-    protected function sendCharge(Payment $payment, PaymentMethod $paymentMethod, array $items, bool $recurring = true): ChargeResult
+    protected function sendCharge(Payment $payment, PaymentMethod $paymentMethod, array $items, bool $recurring = true, int $installments = 1): ChargeResult
     {
         try {
             return Cashier::gateway($payment->gateway)->charge(new ChargeRequest(
@@ -258,6 +260,7 @@ class PaymentProcessor
                 description: (string) $payment->description,
                 orderReference: $payment->invoice?->number,
                 recurring: $recurring,
+                installments: $installments,
                 metadata: $payment->metadata ?? [],
             ));
         } catch (InvalidGatewayRequest $e) {

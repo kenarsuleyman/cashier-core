@@ -1,6 +1,8 @@
 # Cashier Core
 
-A **gateway-agnostic subscription billing engine for Laravel** with a [Laravel Cashier](https://laravel.com/docs/billing)-style API. It is built for payment gateways that have no usable subscription product, such as the Turkish gateways iyzico and Sipay.
+A **gateway-agnostic payment and subscription billing engine for Laravel** with a [Laravel Cashier](https://laravel.com/docs/billing)-style API. It is built for payment gateways that have no usable subscription product, such as the Turkish gateways iyzico and Sipay.
+
+Use it for subscriptions, for one-off payments in a regular online shop ([E-commerce](#e-commerce-one-off-orders)), or for both.
 
 - **Gateway drivers** store cards and charge them: [`cashier-iyzico`](https://github.com/kenarsuleyman/cashier-iyzico), [`cashier-sipay`](https://github.com/kenarsuleyman/cashier-sipay), [`cashier-garanti`](https://github.com/kenarsuleyman/cashier-garanti) and [`cashier-qnbpay`](https://github.com/kenarsuleyman/cashier-qnbpay).
 - **The engine** does everything else locally: subscriptions with trials, anchors, multiple prices and quantities; Stripe-style **proration**; grace-period cancel and resume; pause; **dunning** with retries; **invoices and receipts** (PDF); coupons; customer balance; webhooks.
@@ -25,7 +27,7 @@ CASHIER_CURRENCY=TRY
 CASHIER_TIMEZONE=Europe/Istanbul
 ```
 
-**Schedule the billing run.** Billing only happens when it runs:
+**Schedule the billing run.** Billing only happens when it runs. Shops without subscriptions need it too: it settles payments and refunds whose outcome was not known right away.
 
 ```php
 // routes/console.php
@@ -205,7 +207,48 @@ return $user->pay(4900, PaymentOptions::make()
     ->metadata(['order' => $order->id]));
 ```
 
-The same options work for `charge()`, `checkoutCharge()`, `setupPaymentMethod()` and `newSubscription(...)->checkout()`.
+`checkoutCharge()`, `setupPaymentMethod()` and `newSubscription(...)->checkout()` take the same options. `charge()` uses `description`, `items`, `category`, `installments`, `currency` and `metadata`; the rest only apply when the customer is present.
+
+## E-commerce (one-off orders)
+
+A shop needs no prices file and no subscriptions: add the `Billable` trait to your customer model and use `pay()`.
+
+```php
+use CashierCore\Gateway\Data\LineItem;
+use CashierCore\Gateway\Data\Money;
+use CashierCore\PaymentOptions;
+
+// CheckoutController: 899.00 TRY of shoes + 50.00 TRY shipping
+return $user->pay(94900, PaymentOptions::make()
+    ->card($cardData)          // 3D Secure with your own card form; leave it out for the gateway's hosted page
+    ->items([
+        new LineItem('sku-1', 'Running shoes', Money::of(89900, 'TRY'), category: 'Shoes', physical: true),
+        new LineItem('shipping', 'Shipping', Money::of(5000, 'TRY'), category: 'Shipping'),
+    ])
+    ->installments(3)
+    ->metadata(['order_id' => $order->id])
+    ->successUrl(route('orders.thanks', $order))
+    ->cancelUrl(route('cart')));
+```
+
+**Mark the order as paid from the event**, not on the success page. The customer may close the browser before returning, and the `success=1` in the return URL can be typed by anyone:
+
+```php
+use CashierCore\Events\PaymentSucceeded;
+
+Event::listen(function (PaymentSucceeded $event) {
+    if ($orderId = $event->payment->metadata['order_id'] ?? null) {   // also fires for subscription payments
+        Order::findOrFail($orderId)->markAsPaid($event->payment->id);
+    }
+});
+```
+
+- **Basket lines** must be positive and add up to the amount. The `LineItem` amount is the line total, not the unit price. Spread discounts over the lines.
+- **A customer sent to `cancel_url` may still have paid.** If the gateway has not decided yet, the payment stays open and `PaymentSucceeded` can follow later. Check the payment's status before you release the stock.
+- **Returning customers** can pay with a stored card: `->paymentMethod($method)` with 3D Secure, or `$user->charge($amount, $method, [...])` without it. Add `->saveCard()` to keep a new card.
+- **Installments** (taksit): the amount is charged as given, so add any installment surcharge to the amount and the lines yourself. Drivers list the options for a card with `installmentOptions()`. If a `charge()` needs 3D Secure, the pay page it links to charges the amount in one payment; use `pay()` to keep the installments.
+- **Refunds:** `$user->refund($payment, 5000)` for a part, `$payment->refund()` for the rest.
+- **There is no guest checkout.** Laravel Cashier's `Checkout::guest()` has no counterpart here: every payment belongs to a saved model with the `Billable` trait, so create a customer record for guests.
 
 ## Invoices, receipts, coupons, balance
 
