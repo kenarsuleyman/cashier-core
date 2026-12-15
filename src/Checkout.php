@@ -16,6 +16,16 @@ class Checkout implements Responsable
     {
     }
 
+    /**
+     * Start a payment for someone without an account, e.g. ['name' => ..., 'email' => ..., 'phone' => ...].
+     *
+     * @param  array<string, mixed>  $details  see GuestCheckout::DETAILS
+     */
+    public static function guest(array $details): GuestCheckout
+    {
+        return new GuestCheckout($details);
+    }
+
     public function payment(): Payment
     {
         return $this->payment;

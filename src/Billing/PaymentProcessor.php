@@ -13,6 +13,7 @@ use CashierCore\Exceptions\InvalidSignature;
 use CashierCore\Gateway\Data\CardData;
 use CashierCore\Gateway\Data\ChargeRequest;
 use CashierCore\Gateway\Data\ChargeResult;
+use CashierCore\Gateway\Data\CustomerProfile;
 use CashierCore\Gateway\Data\LineItem;
 use CashierCore\Gateway\Data\Money;
 use CashierCore\Gateway\Data\OnSessionChargeRequest;
@@ -124,10 +125,11 @@ class PaymentProcessor
     /**
      * Start a payment the customer completes on a 3DS or hosted page.
      *
+     * @param  Model|CustomerProfile  $billable  a CustomerProfile for a guest
      * @param  CardData|PaymentMethod|null  $source  null = the gateway's hosted page.
      */
     public function beginOnSession(
-        Model $billable,
+        Model|CustomerProfile $billable,
         Money $amount,
         CardData|PaymentMethod|null $source,
         array $options = [],
@@ -179,7 +181,7 @@ class PaymentProcessor
      */
     public function retryOnSession(Payment $payment): Checkout
     {
-        $checkout = $this->beginOnSession($payment->billable, $payment->money(), $payment->paymentMethod, [
+        $checkout = $this->beginOnSession($payment->isGuest() ? $payment->customerProfile() : $payment->billable, $payment->money(), $payment->paymentMethod, [
             'gateway' => $payment->gateway,
             'success_url' => $payment->success_url,
             'cancel_url' => $payment->cancel_url,
@@ -370,20 +372,22 @@ class PaymentProcessor
         }
     }
 
-    protected function newPayment(Model $billable, string $gateway, Money $amount, array $attributes): Payment
+    protected function newPayment(Model|CustomerProfile $billable, string $gateway, Money $amount, array $attributes): Payment
     {
-        if (! method_exists($billable, 'cashierCustomerProfile')) {
+        $guest = $billable instanceof CustomerProfile;
+
+        if (! $guest && ! method_exists($billable, 'cashierCustomerProfile')) {
             throw InvalidCustomer::missingDetails($billable, 'Billable trait');
         }
 
         return Payment::create(array_merge([
-            'billable_type' => $billable->getMorphClass(),
-            'billable_id' => $billable->getKey(),
+            'billable_type' => $guest ? null : $billable->getMorphClass(),
+            'billable_id' => $guest ? null : $billable->getKey(),
             'gateway' => $gateway,
             'idempotency_key' => Cashier::newIdempotencyKey(),
             'amount' => $amount->amount,
             'currency' => $amount->currency,
-            'customer_snapshot' => $billable->cashierCustomerProfile($gateway)->toArray(),
+            'customer_snapshot' => ($guest ? $billable : $billable->cashierCustomerProfile($gateway))->toArray(),
         ], $attributes));
     }
 

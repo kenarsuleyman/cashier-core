@@ -106,6 +106,14 @@ class Payment extends Model
         return $this->amount;
     }
 
+    /**
+     * Paid without an account (Checkout::guest()). The details are in customerProfile().
+     */
+    public function isGuest(): bool
+    {
+        return $this->billable_type === null;
+    }
+
     public function isSucceeded(): bool
     {
         return $this->status === PaymentStatus::Succeeded;

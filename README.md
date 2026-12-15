@@ -263,7 +263,33 @@ Event::listen(function (PaymentSucceeded $event) {
 - **Returning customers** can pay with a stored card: `->paymentMethod($method)` with 3D Secure, or `$user->charge($amount, $method, [...])` without it. Add `->saveCard()` to keep a new card.
 - **Installments** (taksit): the amount is charged as given, so add any installment surcharge to the amount and the lines yourself. Drivers list the options for a card with `installmentOptions()`. If a `charge()` needs 3D Secure, the pay page it links to keeps the installments. They apply to card payments; on a hosted page it depends on the gateway.
 - **Refunds:** `$user->refund($payment, 5000)` for a part, `$payment->refund()` for the rest.
-- **There is no guest checkout.** Laravel Cashier's `Checkout::guest()` has no counterpart here: every payment belongs to a saved model with the `Billable` trait, so create a customer record for guests.
+
+### Guest checkout
+
+Customers without an account pay through `Checkout::guest()`. It takes their details instead of a model, and the same options as `$user->pay()`:
+
+```php
+use CashierCore\Checkout;
+
+return Checkout::guest([
+    'name' => $request->name,              // or first_name and last_name
+    'email' => $request->email,
+    'phone' => $request->phone,            // +905…
+    'identity_number' => $request->tckn,   // when your gateway needs it
+    'address' => $request->address,
+    'city' => $request->city,
+    'zip_code' => $request->zip_code,
+])->pay(94900, [
+    'card' => $cardData,                   // leave it out for the gateway's hosted page
+    'metadata' => ['order_id' => $order->id],
+    'success_url' => route('orders.thanks', $order),
+    'cancel_url' => route('cart'),
+]);
+```
+
+- Name and e-mail are required. An optional `shipping_address` takes the same keys as `cashierShippingAddress()`.
+- The payment has no `billable`: `$payment->isGuest()` is true and `$payment->customerProfile()` holds the details. Find it by the id you stored with the order: `Payment::find($id)->refund()`.
+- Guests can't save cards or pay with a stored card, and they can't subscribe.
 
 ## Invoices, receipts, coupons, balance
 
